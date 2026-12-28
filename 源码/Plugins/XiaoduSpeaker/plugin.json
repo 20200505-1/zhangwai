@@ -1,0 +1,13 @@
+{
+  "id": "xiaodu-brand",
+  "name": "小度智能音箱品牌插件",
+  "version": "1.2.0",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "小度全系列 29 款型号资料与局域网 DuerOS-Render 控制：自动发现同一局域网的小度音箱/智能屏，提供设备资料卡片与设置页（音量、静音、播放/暂停/停止、本机音频投放）；不占用蓝牙、无需登录百度账号。",
+  "devices": [
+    "xiaodu.speaker"
+  ],
+  "keywords": ["xiaodu", "小度", "小度音箱", "小度智能屏"],
+  "assembly": "XiaoduPlugin.dll",
+  "entryType": "PeripheralBattery.XiaoduPluginEntry"
+}

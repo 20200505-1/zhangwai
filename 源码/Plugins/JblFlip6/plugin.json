@@ -1,0 +1,11 @@
+{
+  "id": "jbl-portable",
+  "name": "JBL 便携音响控制插件",
+  "version": "1.2.1",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "JBL 便携音响品牌插件：识别全系 39 款型号并展示资料/协议能力；Flip 6 完整支持音乐模式、自定义三频、Feedback Tone、PartyBoost 与系统音量；其他型号当前开放系统音量与适配说明（不伪造未验证控制）。",
+  "devices": ["jbl.speaker"],
+  "keywords": ["jbl", "harman kardon"],
+  "assembly": "JblPlugin.dll",
+  "entryType": "PeripheralBattery.JblPluginEntry"
+}

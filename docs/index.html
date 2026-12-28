@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掌外 ZhangwaiHub 官网下载 | Windows 外设电量、设备控制、任务栏透明与歌词</title>
+<meta name="description" content="掌外 ZhangwaiHub v18.69.0 官方下载：Windows 10 / 11 绿色免安装托盘工具。统一查看多品牌外设电量，按需插件控制华为 FreeBuds、JBL、AirPods 与小度音箱，内置自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义与缓存清理。">
+<meta name="theme-color" content="#f4f7ff">
+<meta name="keywords" content="掌外,ZhangwaiHub,zhangwai,掌外下载,掌外官网,外设电量,蓝牙耳机电量,任务栏透明,任务栏歌词,插件市场,华为FreeBuds,JBL Flip 6,AirPods控制,小度音箱,Windows工具,绿色免安装">
+<meta name="author" content="掌外 ZhangwaiHub">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://20200505-1.github.io/zhangwai/">
+<link rel="icon" type="image/png" href="assets/icon.png">
+<link rel="apple-touch-icon" href="assets/icon.png">
+<meta property="og:site_name" content="掌外 ZhangwaiHub">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:type" content="website">
+<meta property="og:title" content="掌外 ZhangwaiHub v18.69.0 | 外设电量、设备控制与桌面体验中心">
+<meta property="og:description" content="一个轻量、绿色免安装的 Windows 托盘工具：多品牌外设电量与控制、按需插件市场、任务栏透明引擎、任务栏歌词与灵动岛。">
+<meta property="og:url" content="https://20200505-1.github.io/zhangwai/">
+<meta property="og:image" content="https://20200505-1.github.io/zhangwai/assets/app-main.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "掌外 ZhangwaiHub",
+  "alternateName": ["掌外", "ZhangwaiHub", "掌外下载"],
+  "description": "Windows 10 / 11 绿色免安装外设管理与桌面工具：多品牌外设电量、按需插件控制、任务栏透明引擎、任务栏歌词与灵动岛、外观自定义和缓存清理。",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 10, Windows 11",
+  "softwareVersion": "18.69.0",
+  "datePublished": "2026-12-28",
+  "inLanguage": "zh-CN",
+  "isAccessibleForFree": true,
+  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+  "downloadUrl": "https://github.com/20200505-1/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip",
+  "installUrl": "https://20200505-1.github.io/zhangwai/#download",
+  "releaseNotes": "https://github.com/20200505-1/zhangwai/releases/tag/v18.69.0",
+  "image": "https://20200505-1.github.io/zhangwai/assets/app-main.png",
+  "sameAs": ["https://github.com/20200505-1/zhangwai", "https://gitee.com/MrZhaoik/zhangwai"]
+}
+</script>
+<style>
+:root{
+  --ink:#0f172a; --ink-2:#26344d; --muted:#5d6b82; --soft:#7b879b;
+  --brand:#2f7cf6; --brand-2:#36b8f0; --brand-3:#6d6bf6; --mint:#18b99a;
+  --line:rgba(255,255,255,.72); --card:rgba(255,255,255,.58); --card-2:rgba(255,255,255,.38);
+  --shadow:0 22px 60px rgba(46,80,144,.14), 0 2px 10px rgba(46,80,144,.06);
+  --radius:26px; --max:1160px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; color:var(--ink); background:#eef4ff;
+  font-family:"Microsoft YaHei UI","PingFang SC","Hiragino Sans GB","Segoe UI",system-ui,-apple-system,sans-serif;
+  line-height:1.7; -webkit-font-smoothing:antialiased; overflow-x:hidden;
+}
+body::before{
+  content:""; position:fixed; inset:0; z-index:-2; pointer-events:none;
+  background:
+    radial-gradient(900px 600px at 8% 2%, rgba(125,190,255,.55), transparent 62%),
+    radial-gradient(820px 620px at 92% 10%, rgba(151,160,255,.45), transparent 64%),
+    radial-gradient(900px 700px at 55% 62%, rgba(125,232,220,.32), transparent 66%),
+    radial-gradient(800px 600px at 10% 92%, rgba(255,206,238,.38), transparent 64%),
+    linear-gradient(180deg,#f7faff 0%,#eef4ff 44%,#f2f8ff 100%);
+}
+body::after{
+  content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; opacity:.5;
+  background-image:linear-gradient(rgba(100,140,200,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(100,140,200,.055) 1px,transparent 1px);
+  background-size:44px 44px; mask-image:linear-gradient(180deg,rgba(0,0,0,.75),rgba(0,0,0,.12) 60%,transparent);
+}
+a{color:inherit; text-decoration:none}
+img{max-width:100%; display:block}
+.wrap{width:min(var(--max),calc(100% - 40px)); margin:0 auto}
+.glass{
+  background:linear-gradient(150deg,rgba(255,255,255,.78),rgba(255,255,255,.42));
+  border:1px solid var(--line); box-shadow:var(--shadow); backdrop-filter:blur(22px) saturate(140%); -webkit-backdrop-filter:blur(22px) saturate(140%);
+}
+/* nav */
+header{position:sticky; top:0; z-index:50; padding:14px 0; transition:.3s}
+header.scrolled .nav{box-shadow:0 12px 34px rgba(40,74,140,.14); background:linear-gradient(150deg,rgba(255,255,255,.9),rgba(255,255,255,.68))}
+.nav{display:flex; align-items:center; gap:22px; padding:10px 14px 10px 16px; border-radius:20px; border:1px solid var(--line); background:linear-gradient(150deg,rgba(255,255,255,.72),rgba(255,255,255,.44)); backdrop-filter:blur(22px) saturate(140%); -webkit-backdrop-filter:blur(22px) saturate(140%); transition:.3s}
+.brand{display:flex; align-items:center; gap:11px; font-weight:800; letter-spacing:.2px; white-space:nowrap}
+.brand img{width:38px; height:38px; border-radius:11px; box-shadow:0 8px 20px rgba(47,124,246,.28)}
+.brand small{display:block; font-size:10px; font-weight:700; letter-spacing:1.6px; color:var(--soft); line-height:1.15}
+.brand b{font-size:16px; line-height:1.2}
+.nav-links{display:flex; gap:4px; margin-left:auto}
+.nav-links a{padding:8px 13px; border-radius:11px; font-size:14px; color:var(--ink-2); font-weight:600; transition:.2s}
+.nav-links a:hover{background:rgba(255,255,255,.75); color:var(--brand)}
+.nav-cta{display:flex; gap:8px}
+.btn{display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:11px 19px; border-radius:14px; font-weight:700; font-size:14px; border:1px solid transparent; transition:transform .2s, box-shadow .2s, background .2s; white-space:nowrap; cursor:pointer}
+.btn:hover{transform:translateY(-2px)}
+.btn-primary{color:#fff; background:linear-gradient(135deg,#2f7cf6,#36b8f0 58%,#6d6bf6); box-shadow:0 10px 26px rgba(47,124,246,.3)}
+.btn-primary:hover{box-shadow:0 14px 32px rgba(47,124,246,.4)}
+.btn-ghost{background:rgba(255,255,255,.68); border-color:var(--line); color:var(--ink-2); box-shadow:0 6px 18px rgba(50,80,140,.08)}
+.btn-ghost:hover{background:#fff}
+.btn-sm{padding:9px 15px; border-radius:12px; font-size:13px}
+/* hero */
+.hero{padding:62px 0 28px}
+.hero-grid{display:grid; grid-template-columns:1.02fr .98fr; gap:44px; align-items:center}
+.badge{display:inline-flex; align-items:center; gap:9px; padding:7px 14px; border-radius:999px; background:rgba(255,255,255,.7); border:1px solid var(--line); font-size:13px; font-weight:700; color:var(--ink-2); box-shadow:0 6px 20px rgba(50,90,160,.08)}
+.dot{width:8px; height:8px; border-radius:50%; background:#21c08f; box-shadow:0 0 0 5px rgba(33,192,143,.15)}
+h1{font-size:clamp(36px,4.6vw,60px); line-height:1.15; letter-spacing:-.8px; margin:20px 0 16px; font-weight:900}
+.grad{background:linear-gradient(100deg,#256fe8,#2fb2ee 48%,#6764ee); -webkit-background-clip:text; background-clip:text; color:transparent}
+.hero p.lead{font-size:17px; color:var(--muted); margin:0 0 25px; max-width:560px}
+.hero-actions{display:flex; flex-wrap:wrap; gap:11px; margin-bottom:20px}
+.hero-actions .btn{padding:14px 22px; border-radius:16px; font-size:15px}
+.meta-row{display:flex; flex-wrap:wrap; gap:8px 10px; font-size:13px; color:var(--muted)}
+.meta-row span{display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border-radius:999px; background:rgba(255,255,255,.55); border:1px solid rgba(255,255,255,.8)}
+.hero-visual{position:relative}
+.hero-visual .glow{position:absolute; inset:6% 2% 2%; background:radial-gradient(closest-side,rgba(56,150,255,.32),transparent); filter:blur(30px); z-index:-1}
+.shot-frame{border-radius:26px; padding:10px; background:linear-gradient(150deg,rgba(255,255,255,.82),rgba(255,255,255,.44)); border:1px solid var(--line); box-shadow:0 30px 70px rgba(35,78,150,.22); backdrop-filter:blur(18px)}
+.shot-frame img{border-radius:18px; width:100%; height:auto; border:1px solid rgba(255,255,255,.7)}
+.float-chip{position:absolute; display:flex; align-items:center; gap:9px; padding:9px 13px; border-radius:15px; background:rgba(255,255,255,.9); border:1px solid var(--line); box-shadow:0 12px 30px rgba(40,80,150,.16); font-size:12.5px; font-weight:700; color:var(--ink-2); animation:float 5.5s ease-in-out infinite}
+.float-chip i{width:9px; height:9px; border-radius:50%; background:linear-gradient(135deg,#2f7cf6,#36b8f0)}
+.chip-a{top:8%; left:-18px}
+.chip-b{bottom:9%; right:-14px; animation-delay:1.4s}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+/* stats */
+.stats{display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin:28px auto 8px}
+.stat{border-radius:20px; padding:18px 18px 16px; text-align:left}
+.stat b{display:block; font-size:21px; letter-spacing:-.2px}
+.stat span{font-size:13px; color:var(--muted)}
+/* section */
+section{padding:60px 0}
+.sec-head{text-align:center; max-width:720px; margin:0 auto 34px}
+.eyebrow{display:inline-block; padding:6px 13px; border-radius:999px; background:rgba(47,124,246,.1); color:#256fe8; font-weight:800; font-size:12.5px; letter-spacing:.6px; margin-bottom:12px}
+.sec-head h2{font-size:clamp(27px,3.2vw,38px); line-height:1.25; margin:0 0 11px; letter-spacing:-.4px}
+.sec-head p{margin:0; color:var(--muted); font-size:15.5px}
+.cards{display:grid; grid-template-columns:repeat(3,1fr); gap:18px}
+.card{border-radius:24px; padding:24px 22px 22px; position:relative; overflow:hidden; transition:transform .25s, box-shadow .25s}
+.card:hover{transform:translateY(-4px); box-shadow:0 28px 64px rgba(46,80,144,.2)}
+.card .ico{width:46px; height:46px; border-radius:14px; display:grid; place-items:center; font-size:21px; margin-bottom:14px; background:linear-gradient(140deg,rgba(47,124,246,.15),rgba(54,184,240,.15)); border:1px solid rgba(255,255,255,.8); color:#1f6ae0}
+.card h3{font-size:18px; margin:0 0 8px; letter-spacing:-.1px}
+.card p{margin:0; color:var(--muted); font-size:14px}
+.card ul{margin:10px 0 0; padding-left:18px; color:var(--muted); font-size:13.5px}
+.card li{margin:4px 0}
+/* screens */
+.shots{display:grid; grid-template-columns:1.15fr .85fr; gap:18px}
+.shot{border-radius:24px; padding:10px; overflow:hidden; position:relative}
+.shot img{border-radius:17px; width:100%; height:100%; object-fit:cover; border:1px solid rgba(255,255,255,.8)}
+.shot figcaption{position:absolute; left:22px; bottom:20px; padding:7px 13px; border-radius:999px; background:rgba(255,255,255,.9); border:1px solid var(--line); font-size:12.5px; font-weight:700; color:var(--ink-2); box-shadow:0 8px 20px rgba(40,80,150,.12)}
+.shots-side{display:grid; gap:18px}
+.note-line{text-align:center; color:var(--soft); font-size:12.5px; margin-top:14px}
+/* plugins */
+.plugins{display:grid; grid-template-columns:repeat(3,1fr); gap:18px}
+.plugin{border-radius:24px; padding:24px}
+.plugin-top{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px}
+.plugin-top h3{margin:0; font-size:18px}
+.pill{font-size:11.5px; font-weight:800; padding:4px 10px; border-radius:999px; background:rgba(24,185,154,.12); color:#0c8a72; white-space:nowrap}
+.plugin p{margin:0 0 12px; font-size:14px; color:var(--muted)}
+.tagline{display:flex; flex-wrap:wrap; gap:6px}
+.tag{font-size:12px; padding:4px 9px; border-radius:8px; background:rgba(255,255,255,.7); border:1px solid rgba(255,255,255,.9); color:var(--ink-2)}
+/* download */
+.download-panel{border-radius:30px; padding:36px; display:grid; grid-template-columns:1.08fr .92fr; gap:34px; align-items:center; position:relative; overflow:hidden}
+.download-panel::before{content:""; position:absolute; width:420px; height:420px; right:-120px; top:-160px; background:radial-gradient(closest-side,rgba(66,160,255,.24),transparent); pointer-events:none}
+.download-panel h2{font-size:clamp(26px,3vw,36px); margin:0 0 10px; line-height:1.22}
+.download-panel p{margin:0 0 20px; color:var(--muted); font-size:15px}
+.dl-actions{display:flex; flex-wrap:wrap; gap:10px}
+.dl-box{border-radius:20px; padding:20px; background:rgba(255,255,255,.62); border:1px solid var(--line)}
+.dl-row{display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px dashed rgba(110,140,190,.25); font-size:13.5px}
+.dl-row:last-child{border-bottom:0}
+.dl-row span{color:var(--muted)}
+.dl-row b{font-weight:700; text-align:right; word-break:break-all}
+.hash{font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px!important; color:var(--ink-2)!important; line-height:1.5}
+/* changelog */
+.log{display:grid; grid-template-columns:1fr 1fr; gap:18px}
+.log-card{border-radius:24px; padding:24px}
+.log-card h3{margin:0 0 4px; font-size:17px}
+.log-card .date{color:var(--soft); font-size:12.5px; margin-bottom:10px}
+.log-card ul{margin:0; padding-left:18px; color:var(--muted); font-size:13.8px}
+.log-card li{margin:6px 0}
+.log-card b{color:var(--ink-2)}
+/* disclaimer */
+.legal{border-radius:24px; padding:28px 30px}
+.legal h3{margin:0 0 10px; font-size:17px}
+.legal p{margin:0 0 9px; color:var(--muted); font-size:13.3px}
+.legal p:last-child{margin-bottom:0}
+/* footer */
+footer{padding:26px 0 44px}
+.foot{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; padding:20px 24px; border-radius:20px; font-size:13px; color:var(--muted)}
+.foot-links{display:flex; flex-wrap:wrap; gap:8px 16px}
+.foot-links a:hover{color:var(--brand)}
+.reveal{opacity:0; transform:translateY(22px); transition:opacity .7s cubic-bezier(.2,.7,.2,1), transform .7s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1; transform:none}
+@media(max-width:960px){
+  .hero-grid,.download-panel,.shots{grid-template-columns:1fr}
+  .stats{grid-template-columns:repeat(2,1fr)}
+  .cards,.plugins{grid-template-columns:repeat(2,1fr)}
+  .nav-links{display:none}
+  .hero{padding-top:38px}
+  .float-chip{display:none}
+}
+@media(max-width:640px){
+  .wrap{width:min(var(--max),calc(100% - 26px))}
+  .nav{padding:9px 10px 9px 12px; gap:10px}
+  .brand b{font-size:14px}
+  .brand small{display:none}
+  .nav-cta .btn-ghost{display:none}
+  .cards,.plugins,.log{grid-template-columns:1fr}
+  .stats{grid-template-columns:1fr 1fr; gap:10px}
+  .stat b{font-size:17px}
+  .download-panel{padding:24px 20px}
+  .legal{padding:22px 20px}
+  section{padding:44px 0}
+  h1{font-size:34px}
+}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .float-chip{animation:none}
+  .reveal{opacity:1; transform:none; transition:none}
+}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="wrap">
+    <div class="nav">
+      <a class="brand" href="#top" aria-label="掌外 ZhangwaiHub 首页">
+        <img src="assets/icon.png" alt="掌外图标">
+        <span><b>掌外 ZhangwaiHub</b><small>WINDOWS UTILITY · LIQUID GLASS</small></span>
+      </a>
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#features">功能</a>
+        <a href="#screens">界面</a>
+        <a href="#plugins">插件</a>
+        <a href="#download">下载</a>
+        <a href="#changelog">更新</a>
+        <a href="#about">关于</a>
+      </nav>
+      <div class="nav-cta">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/20200505-1/zhangwai" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="#download">下载 v18.69.0</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="badge"><i class="dot"></i> v18.69.0 · Windows 10 / 11 · 绿色免安装</span>
+      <h1>把外设电量、设备控制与桌面体验，<span class="grad">收进一个轻量托盘工具</span></h1>
+      <p class="lead">掌外 ZhangwaiHub 把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板集中在一个界面里。免安装、无广告、配置留在本机。</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip" target="_blank" rel="noopener">⬇ 立即下载 v18.69.0</a>
+        <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/tag/v18.69.0" target="_blank" rel="noopener">Gitee 下载</a>
+        <a class="btn btn-ghost" href="https://github.com/20200505-1/zhangwai" target="_blank" rel="noopener">查看源码</a>
+      </div>
+      <div class="meta-row">
+        <span>绿色单目录</span><span>按需插件</span><span>本地优先</span><span>GPL-3.0 开源</span>
+      </div>
+    </div>
+    <div class="hero-visual">
+      <div class="glow"></div>
+      <div class="shot-frame"><img src="assets/app-main.png" alt="掌外主界面：多设备电量统一展示" width="840" height="814"></div>
+      <div class="float-chip chip-a"><i></i> 设备连接弹窗百毫秒级响应</div>
+      <div class="float-chip chip-b"><i></i> 自研任务栏透明引擎</div>
+    </div>
+  </div>
+  <div class="wrap stats">
+    <div class="stat glass reveal"><b>多品牌统一管理</b><span>耳机、音响、键鼠与 2.4G 外设集中显示</span></div>
+    <div class="stat glass reveal"><b>按需插件市场</b><span>Apple / JBL / 小度，显示大小，可启动可删除</span></div>
+    <div class="stat glass reveal"><b>4 种歌词模式</b><span>内嵌 · 沉浸 · Dock 栏 · 悬浮歌词</span></div>
+    <div class="stat glass reveal"><b>自研透明引擎</b><span>多场景透明度、外观与托盘配色可调</span></div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">核心功能</span>
+      <h2>该有的外设与桌面能力，一个工具全包</h2>
+      <p>主程序保持轻量，只有真正需要的设备控制才按需安装插件；所有界面统一为浅色液态玻璃风格。</p>
+    </div>
+    <div class="cards">
+      <article class="card glass reveal">
+        <div class="ico">⚡</div><h3>外设电量与连接提醒</h3>
+        <p>汇总蓝牙、2.4G 与系统电池信息，提供分项电量、低电量变色提醒、设备连接弹窗与历史电量趋势。</p>
+        <ul><li>监听系统设备变化，空闲恢复输入时立即唤醒检测</li><li>设备连接弹窗稳定百毫秒级展示</li></ul>
+      </article>
+      <article class="card glass reveal">
+        <div class="ico">🎛</div><h3>多品牌统一控制</h3>
+        <p>华为 FreeBuds、前行者 X87、华为星跃 GT、JBL Flip 6、索尼 WI-SP500、Apple AirPods 等设备按能力开放控制，不伪造未验证功能。</p>
+        <ul><li>降噪 / 通透 / 三档强度、EQ、空间音频、灯效、DPI 与回报率</li><li>设备设置页、资料页与主界面视觉统一</li></ul>
+      </article>
+      <article class="card glass reveal">
+        <div class="ico">🧩</div><h3>按需插件市场</h3>
+        <p>设置内直接查看已安装与可安装插件、占用大小与依赖状态，支持手动启动、删除与安装；连接新设备时自动匹配对应驱动插件。</p>
+        <ul><li>Apple 控制引擎按需安装，启用前提示并自动还原原厂蓝牙驱动</li><li>插件大小与占用透明，不预装无关组件</li></ul>
+      </article>
+      <article class="card glass reveal">
+        <div class="ico">🪟</div><h3>自研任务栏透明引擎</h3>
+        <p>内嵌自研透明引擎，不依赖外部程序；支持桌面、有窗口、最大化等场景，提供 Clear、Acrylic 等五种外观与透明度、颜色、托盘明暗适配。</p>
+        <ul><li>启动即生效，对齐 TranslucentTB 的使用习惯</li><li>右侧系统托盘文字按背景明暗自动配色</li></ul>
+      </article>
+      <article class="card glass reveal">
+        <div class="ico">🎵</div><h3>任务栏歌词与灵动岛</h3>
+        <p>支持内嵌任务栏、沉浸任务栏、Dock 栏与悬浮歌词四种模式，悬浮样式含透明歌词条、胶囊与灵动岛面板；支持播放控制、封面旋转、逐字填充与歌词跳转。</p>
+        <ul><li>自动识别 QQ 音乐、酷狗音乐、酷我音乐、网易云音乐等系统媒体会话</li><li>兼容 LxMine 同源歌词与封面，超长歌词单向滚动不截断</li></ul>
+      </article>
+      <article class="card glass reveal">
+        <div class="ico">🧹</div><h3>外观自定义与优化清理</h3>
+        <p>主题色、液态玻璃界面、自定义背景图上传与裁剪、设置页流畅过渡动画；一键清理歌词封面缓存、运行日志、临时残留与过期系统临时文件。</p>
+        <ul><li>不影响配置、设备资料、插件与已接收文件</li><li>安静后台，低占用托盘运行</li></ul>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="screens">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">界面一览</span>
+      <h2>清晰、克制、统一的液态玻璃语言</h2>
+      <p>主界面把所有设备排成一眼可读的卡片；设备设置页沿用相同圆角、玻璃底与高对比文字。</p>
+    </div>
+    <div class="shots reveal">
+      <figure class="shot glass" style="margin:0">
+        <img src="assets/app-main.png" alt="掌外主界面：外设电量列表">
+        <figcaption>主界面 · 外设电量统一展示</figcaption>
+      </figure>
+      <div class="shots-side">
+        <figure class="shot glass" style="margin:0">
+          <img src="assets/freebuds.png" alt="华为 FreeBuds 设置界面">
+          <figcaption>华为 FreeBuds · 降噪与通透</figcaption>
+        </figure>
+        <figure class="shot glass" style="margin:0">
+          <img src="assets/jbl-eq.png" alt="JBL Flip 6 音效均衡器界面">
+          <figcaption>JBL Flip 6 · 三段均衡器</figcaption>
+        </figure>
+      </div>
+    </div>
+    <p class="note-line">注：部分界面截图为功能演示或离线演示数据，不代表真实设备读数；实际界面以所安装版本为准。</p>
+  </div>
+</section>
+
+<section id="plugins">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">插件生态</span>
+      <h2>需要的设备控制，按需安装</h2>
+      <p>主程序不捆绑重型引擎，插件市场明确显示安装状态、占用大小与外部依赖，也可以随时手动启动或删除。</p>
+    </div>
+    <div class="plugins">
+      <article class="plugin glass reveal">
+        <div class="plugin-top"><h3>Apple AirPods 控制插件</h3><span class="pill">v1.2.0</span></div>
+        <p>掌外自研 Rust 直连引擎，基于 WinUSB + usbip-win2 与 L2CAP AAP 协议：支持降噪 / 通透 / 自适应 / 关闭、H2 功能与精准电量。只在你确认后临时接管蓝牙，停止或退出自动还原原厂驱动。</p>
+        <div class="tagline"><span class="tag">按需安装</span><span class="tag">usbip-win2 约 25 MB 按需下载</span><span class="tag">还原原厂驱动</span></div>
+      </article>
+      <article class="plugin glass reveal">
+        <div class="plugin-top"><h3>JBL 便携音响品牌插件</h3><span class="pill">v1.2.1</span></div>
+        <p>识别 JBL 全系 39 款型号并展示资料、协议能力与适配来源。Flip 6 完整支持音乐模式、自定义三频、Feedback Tone、PartyBoost 与系统音量；其他型号开放系统音量与适配说明。</p>
+        <div class="tagline"><span class="tag">39 款型号目录</span><span class="tag">Flip 6 完整控制</span><span class="tag">品牌通用插件</span></div>
+      </article>
+      <article class="plugin glass reveal">
+        <div class="plugin-top"><h3>小度智能音箱品牌插件</h3><span class="pill">v1.2.0</span></div>
+        <p>覆盖小度全系列 29 款型号资料与局域网 DuerOS-Render 控制，自动发现同一局域网的小度音箱与智能屏，提供音量、静音、播放 / 暂停 / 停止与本机音频投放。</p>
+        <div class="tagline"><span class="tag">29 款型号资料</span><span class="tag">局域网发现</span><span class="tag">无需登录账号</span></div>
+      </article>
+    </div>
+    <p class="note-line">插件包随主程序提供离线仓库，也可在软件「设置 → 插件市场」中管理。未真机验证的专属控制不开放。</p>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="download-panel glass reveal">
+      <div>
+        <span class="eyebrow">免费下载</span>
+        <h2>掌外 ZhangwaiHub v18.69.0</h2>
+        <p>完整绿色包，解压后运行 <b>掌外.exe</b> 即可使用；不写注册表式安装，配置和数据默认保存在程序目录的 <b>data</b> 文件夹。升级时覆盖程序文件即可保留原有配置、插件与设备资料。</p>
+        <div class="dl-actions">
+          <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip" target="_blank" rel="noopener">GitHub 下载完整包</a>
+          <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/tag/v18.69.0" target="_blank" rel="noopener">Gitee 下载</a>
+          <a class="btn btn-ghost" href="https://github.com/20200505-1/zhangwai/releases/tag/v18.69.0" target="_blank" rel="noopener">更新日志</a>
+        </div>
+      </div>
+      <div class="dl-box">
+        <div class="dl-row"><span>版本</span><b>v18.69.0</b></div>
+        <div class="dl-row"><span>系统</span><b>Windows 10 / 11（x64，.NET Framework 4.x）</b></div>
+        <div class="dl-row"><span>压缩包</span><b>ZhangwaiHub-v18.69.0.zip · 约 3.2 MB</b></div>
+        <div class="dl-row"><span>SHA-256</span><b class="hash">cc14a9259e6dc744c453217113571e066c10d7f887fa005e2ddaba75c3c6ba9e</b></div>
+        <div class="dl-row"><span>反馈</span><b><a href="https://github.com/20200505-1/zhangwai/issues" target="_blank" rel="noopener" style="color:#256fe8">GitHub Issues</a> · <a href="https://gitee.com/MrZhaoik/zhangwai/issues" target="_blank" rel="noopener" style="color:#256fe8">Gitee Issues</a></b></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="changelog">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">最近更新</span>
+      <h2>v18.69.0 更新内容</h2>
+    </div>
+    <div class="log">
+      <article class="log-card glass reveal">
+        <h3>关于掌外</h3>
+        <div class="date">2026-12-28 · v18.69.0</div>
+        <ul>
+          <li>设置页底部新增「<b>关于掌外</b>」：当前版本、<b>检查软件更新</b>、<b>问题反馈</b>、官网、GitHub、Gitee 入口。</li>
+          <li>新增「<b>感谢捐赠</b>」板块，内嵌微信与支付宝二维码并附感谢说明；<b>二维码仅在软件内展示，官网不展示</b>。</li>
+          <li>检查更新同时查询 GitHub / Gitee Release，只在你确认后打开发布页，不自动下载或覆盖运行中的程序。</li>
+          <li>附完整免责声明，说明个人开发者作品及与各品牌无隶属、合作关系。</li>
+        </ul>
+      </article>
+      <article class="log-card glass reveal">
+        <h3>设备连接弹窗提速</h3>
+        <div class="date">2026-12-28 · v18.68.9 起</div>
+        <ul>
+          <li>监听 Windows 设备节点变化（WM_DEVICECHANGE），连接设备时立即唤醒 HID 与蓝牙检测。</li>
+          <li>检测用户空闲后恢复输入，自动唤醒休眠中的 2.4G 键鼠轮询，不再等 3~5 秒轮询间隔。</li>
+          <li>蓝牙监听改为新鲜枚举并缩短轮询，连接弹窗由数秒缩短到百毫秒级；同时保持空闲 CPU 低占用。</li>
+          <li>保留插件市场、任务栏透明、任务栏歌词等全部既有能力与配置。</li>
+        </ul>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="about">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="eyebrow">关于与致谢</span>
+      <h2>个人开发者作品，感谢每一位用户</h2>
+      <p>掌外用起来顺手，就是继续维护和适配更多设备的动力。</p>
+    </div>
+    <div class="legal glass reveal">
+      <h3>关于掌外 ZhangwaiHub</h3>
+      <p>掌外是由个人开发者持续维护的 Windows 托盘小工具，坚持绿色免安装、无广告、无强制登录。软件本身按 GPL-3.0 许可开源，源码与各版本发布包可在 GitHub 与 Gitee 获取。</p>
+      <p>如果掌外帮到了你，欢迎在 GitHub 或 Gitee 点亮 Star，或通过 Issues 反馈问题与功能建议。感谢支持：捐赠二维码仅在软件「设置 → 关于掌外」中展示，官网不展示任何收款码；每一份心意都会用于后续开发、设备测试与服务开销。</p>
+      <h3 style="margin-top:18px">免责声明</h3>
+      <p>掌外为个人开发者作品，仅用于外设电量查看、设备辅助管理与桌面美化，不代表任何厂商官方立场。掌外与华为、Apple、JBL、哈曼卡顿、小度、百度、索尼、前行者、罗技、雷蛇等品牌无隶属、合作、代理或背书关系；相关品牌名称、图标与商标归各自权利人所有。</p>
+      <p>设备识别与控制能力取决于具体设备型号、固件版本、连接方式与系统环境；未真机验证的专属控制不开放，部分型号仅显示电量或设备资料。任务栏透明与歌词功能受 Windows 系统版本及播放器媒体会话实现影响；Apple 控制插件依赖 usbip-win2 系统组件（约 25 MB），首次启用且系统未安装时按需下载，是否启用由用户自行确认。</p>
+      <p>页面中的界面截图仅用于功能展示，部分为离线演示数据，不代表真实设备读数；软件不收集、不上传你的个人账号信息与本地数据。第三方开源组件及其许可证详见随包《第三方开源声明.txt》与仓库 THIRD_PARTY_NOTICES。</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot glass">
+    <span>© 2026 掌外 ZhangwaiHub · 个人开发者作品 · GPL-3.0-only</span>
+    <div class="foot-links">
+      <a href="https://github.com/20200505-1/zhangwai" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://gitee.com/MrZhaoik/zhangwai" target="_blank" rel="noopener">Gitee</a>
+      <a href="https://github.com/20200505-1/zhangwai/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/20200505-1/zhangwai/issues" target="_blank" rel="noopener">问题反馈</a>
+      <a href="#top">回到顶部</a>
+    </div>
+  </div>
+</footer>
+<script>
+(function(){
+  var header=document.getElementById('top');
+  function onScroll(){ if(window.scrollY>12) header.classList.add('scrolled'); else header.classList.remove('scrolled'); }
+  onScroll(); window.addEventListener('scroll',onScroll,{passive:true});
+  var items=document.querySelectorAll('.reveal');
+  if(!('IntersectionObserver' in window)){ items.forEach(function(el){el.classList.add('in')}); return; }
+  var io=new IntersectionObserver(function(entries){
+    entries.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+  },{threshold:.12, rootMargin:'0px 0px -40px 0px'});
+  items.forEach(function(el){ io.observe(el); });
+})();
+</script>
+</body>
+</html>

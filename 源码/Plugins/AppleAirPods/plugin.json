@@ -1,0 +1,19 @@
+{
+  "id": "apple-airpods",
+  "name": "Apple AirPods 控制插件",
+  "version": "1.2.0",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "掌外自研 AirPods 直连引擎（Rust，WinUSB + usbip-win2 + L2CAP 0x1001 AAP）：降噪 / 通透 / 自适应 / 关闭、H2 功能与精准电量。识别到 AirPods 后按需下载安装；只安装不自动接管蓝牙，启用前会提示确认。",
+  "devices": ["apple.airpods"],
+  "keywords": ["airpods"],
+  "entryExe": "zw-airpods-engine.exe",
+  "dependencies": [
+    {
+      "id": "usbip-win2",
+      "name": "usbip-win2 系统组件",
+      "downloadBytes": 26214400,
+      "probe": "usbip",
+      "note": "首次启用 AirPods 控制时从官方 GitHub Release 按需下载并静默安装；已安装则不再下载"
+    }
+  ]
+}

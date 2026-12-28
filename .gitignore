@@ -1,0 +1,12 @@
+.git/
+dist/
+*.zip
+*.7z
+*.pdb
+*.user
+*~
+源码/**/target/
+源码/**/bin/
+源码/**/obj/
+.DS_Store
+Thumbs.db

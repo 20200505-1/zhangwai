@@ -1,0 +1,72 @@
+;/*
+; ZwAap.inx - Apple AAP (Accessory Protocol) Bluetooth profile driver
+;
+; Binds only to the AirPods "AAP Server" BTHENUM service node and exposes an
+; L2CAP channel on PSM 0x1001 to user mode.  It is a Bluetooth profile
+; driver (like Microsoft's bthecho client sample): it never touches the
+; Bluetooth adapter driver and never reconfigures audio/USB.
+;
+; Hardware ID prefix (matches every paired AirPods "AAP Server" devnode):
+;   BTHENUM\{74EC2172-0BAD-4D01-8F77-997B2BE0722A}
+;*/
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=Bluetooth
+ClassGuid={e0cbf06c-cd8b-4647-bb8a-263b43f0f974}
+Provider=%ProviderString%
+DriverVer=12/25/2026,18.36.0.0
+CatalogFile=ZwAap.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+ZwAap.sys  = 1,,
+
+;*****************************************
+; ZwAap  Install Section
+;*****************************************
+
+[Manufacturer]
+%ManufacturerString%=Zhangwai,NTamd64
+
+; 结构对齐微软 bthecho 客户端示例：inf 安装节用 .NT 后缀（含 .NT.Services / .NT.Wdf）
+[Zhangwai.NTamd64]
+%ZwAap.DeviceDesc% = ZwAap_Inst,BTHENUM\{74EC2172-0BAD-4D01-8F77-997B2BE0722A}
+
+[ZwAap_Inst.NT]
+CopyFiles = DriverStore_Dir
+
+[DriverStore_Dir]
+ZwAap.sys
+
+;-------------- Service installation
+[ZwAap_Inst.NT.Services]
+AddService = ZwAap,%SPSVCINST_ASSOCSERVICE%, ZwAap_Service_Inst
+
+; -------------- ZwAap driver install sections
+[ZwAap_Service_Inst]
+DisplayName    = %ZwAap.SVCDESC%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\ZwAap.sys
+
+[ZwAap_Inst.NT.Wdf]
+KmdfService =  ZwAap, ZwAap_Inst_wdfsect
+
+[ZwAap_Inst_wdfsect]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+SPSVCINST_ASSOCSERVICE= 0x00000002
+ProviderString = "Zhangwai"
+ManufacturerString = "Zhangwai"
+DiskId1 = "ZwAap installation disk"
+ZwAap.DeviceDesc = "Zhangwai Apple AAP Control Channel (AirPods L2CAP 0x1001)"
+ZwAap.SVCDESC = "ZwAap"

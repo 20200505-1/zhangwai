@@ -1,0 +1,40 @@
+[package]
+name = "zw-airpods-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "掌外 ZhangwaiHub AirPods native control engine (GUI subsystem, hidden on-demand host: WinUSB + usbip-win2 + L2CAP 0x1001 AAP, no SCM service, no console)"
+
+[lib]
+name = "zw_airpods_native"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+airpods-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-core = "0.58"
+windows = { workspace = true, features = [
+    "Win32_Devices_Bluetooth",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_Devices_Usb",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
