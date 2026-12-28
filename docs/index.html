@@ -101,8 +101,10 @@ header.scrolled .nav{box-shadow:0 12px 34px rgba(40,74,140,.14); background:line
 .hero-grid{display:grid; grid-template-columns:1.02fr .98fr; gap:44px; align-items:center}
 .badge{display:inline-flex; align-items:center; gap:9px; padding:7px 14px; border-radius:999px; background:rgba(255,255,255,.7); border:1px solid var(--line); font-size:13px; font-weight:700; color:var(--ink-2); box-shadow:0 6px 20px rgba(50,90,160,.08)}
 .dot{width:8px; height:8px; border-radius:50%; background:#21c08f; box-shadow:0 0 0 5px rgba(33,192,143,.15)}
-h1{font-size:clamp(36px,4.6vw,60px); line-height:1.15; letter-spacing:-.8px; margin:20px 0 16px; font-weight:900}
+h1{font-size:clamp(32px,4vw,52px); line-height:1.18; letter-spacing:-.6px; margin:20px 0 16px; font-weight:900}
+h1 .line{display:block; white-space:nowrap}
 .grad{background:linear-gradient(100deg,#256fe8,#2fb2ee 48%,#6764ee); -webkit-background-clip:text; background-clip:text; color:transparent}
+@media(max-width:380px){h1{font-size:29px}}
 .hero p.lead{font-size:17px; color:var(--muted); margin:0 0 25px; max-width:560px}
 .hero-actions{display:flex; flex-wrap:wrap; gap:11px; margin-bottom:20px}
 .hero-actions .btn{padding:14px 22px; border-radius:16px; font-size:15px}
@@ -242,7 +244,7 @@ footer{padding:26px 0 44px}
   <div class="wrap hero-grid">
     <div>
       <span class="badge"><i class="dot"></i> v18.69.0 · Windows 10 / 11 · 绿色免安装</span>
-      <h1>把外设电量、设备控制与桌面体验，<span class="grad">收进一个轻量托盘工具</span></h1>
+      <h1><span class="line">把外设电量、设备控制</span><span class="line">与桌面体验，</span><span class="grad line">收进一个轻量托盘工具</span></h1>
       <p class="lead">掌外 ZhangwaiHub 把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板集中在一个界面里。免安装、无广告、配置留在本机。</p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip" target="_blank" rel="noopener">⬇ 立即下载 v18.69.0</a>
