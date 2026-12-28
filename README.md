@@ -5,7 +5,7 @@
 掌外把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义和缓存清理，集中在一个浅色液态玻璃风格的托盘工具里。无广告、无强制登录，配置与数据保存在本机程序目录的 `data` 文件夹。
 
 - 官网：<https://20200505-1.github.io/zhangwai/>
-- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/latest>
+- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip>
 - 问题反馈：<https://github.com/20200505-1/zhangwai/issues> ｜ <https://gitee.com/MrZhaoik/zhangwai/issues>
 - 当前版本：**v18.69.0**（2026-12-28）
 
