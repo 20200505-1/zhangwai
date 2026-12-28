@@ -468,7 +468,7 @@ namespace PeripheralBattery
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             try
             {
-                sb.AppendLine("== 掌外 ZhangwaiHub v18.68.2 自检 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ==");
+                sb.AppendLine("== 掌外 ZhangwaiHub " + AppUpdateService.CurrentVersion + " 自检 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ==");
                 DeviceProfile sony = DeviceProfileStore.Shared.GetOrCreateBasic("Sony WH-1000XM5", DeviceKind.Headset);
                 sb.AppendLine("[audio] Sony WH-1000XM5 kind=Headset driver=" + (sony != null ? sony.DriverName : "null")
                     + " url=" + (sony != null ? sony.DriverUrl : "") + " facts=" + (sony != null ? sony.Facts.Count : 0)

@@ -500,7 +500,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + pathAndQuery);
                 req.Method = "GET";
-                req.UserAgent = "ZhangwaiHub/18.68.2";
+                req.UserAgent = "ZhangwaiHub/1.0.0";
                 req.Accept = "*/*";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -1308,7 +1308,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZhangwaiHub/18.68.2";
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZhangwaiHub/1.0.0";
                 req.Accept = "*/*";
                 if (!string.IsNullOrEmpty(referer)) req.Referer = referer;
                 req.Timeout = timeoutMs;

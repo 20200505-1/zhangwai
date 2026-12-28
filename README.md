@@ -5,20 +5,21 @@
 掌外把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义和缓存清理，集中在一个浅色液态玻璃风格的托盘工具里。无广告、无强制登录，配置与数据保存在本机程序目录的 `data` 文件夹。
 
 - 官网：<https://20200505-1.github.io/zhangwai/>
-- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v18.69.0/ZhangwaiHub-v18.69.0.zip>
+- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.0/ZhangwaiHub-v1.0.0.zip>
 - 问题反馈：<https://github.com/20200505-1/zhangwai/issues> ｜ <https://gitee.com/MrZhaoik/zhangwai/issues>
-- 当前版本：**v18.69.0**（2026-12-28）
+- 当前版本：**v1.0.0**（2026-12-28）
 
 ## 下载与升级
 
-1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v18.69.0.zip`。
+1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.0.zip`。
 2. 解压到任意目录，运行 `掌外.exe` 即可，无需安装。
 3. 升级时用新包覆盖程序文件；`data` 目录中的配置、设备资料、已安装插件与已接收文件保持不变。
 
 Windows 10 / 11（x64），依赖系统自带的 .NET Framework 4.x。
 
-## v18.69.0 更新
+## v1.0.0 更新（首个公开版本）
 
+- **版本号统一**：首个公开版本，内部迭代编号统一为对外版本号 `v1.0.0`。
 - **关于掌外**：设置页底部新增「关于掌外」卡片，显示当前版本，提供「检查软件更新」「问题反馈」「访问官网」「GitHub」「Gitee」入口。
 - **感谢捐赠**：关于卡片内附感谢说明与微信 / 支付宝二维码；二维码仅在软件内展示，官网不展示。
 - **软件更新检查**：同时查询 GitHub / Gitee 最新 Release，比较版本号后提示；只在用户确认后打开发布页，不自动下载或替换运行中的程序。
