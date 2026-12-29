@@ -1,4 +1,4 @@
-# 掌外 ZhangwaiHub - 构建脚本
+﻿# 掌外 ZhangwaiHub - 构建脚本
 # 用法：在本目录打开 PowerShell 7 / Windows PowerShell，执行  .\build.ps1
 # 依赖：Windows 自带的 .NET Framework 4.x 编译器 csc.exe（无需安装 Visual Studio 或 SDK）
 
@@ -20,7 +20,7 @@ $refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows
 $files = Get-ChildItem -LiteralPath $src -Filter *.cs | ForEach-Object { $_.FullName }
 
 $cscArgs = @(
-    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/utf8output',
+    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/utf8output', '/codepage:65001',
     ('/out:' + (Join-Path $out '掌外.exe')),
     ('/win32manifest:' + (Join-Path $src 'app.manifest'))
 )
@@ -79,10 +79,19 @@ if (Test-Path -LiteralPath (Join-Path $src 'donate_alipay.png')) {
 $cscArgs += $refs
 $cscArgs += $files
 
-& $csc @cscArgs
+$cscOutput = & $csc @cscArgs 2>&1
+$cscOutput | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw ('编译失败，退出码 ' + $LASTEXITCODE) }
 
 Write-Host ('编译成功：' + (Join-Path $out '掌外.exe'))
+$compatSeed = Join-Path $src 'compat-index-seed.txt'
+if (Test-Path -LiteralPath $compatSeed) {
+    Copy-Item -LiteralPath $compatSeed -Destination (Join-Path $out 'compat-index-seed.txt') -Force
+    Write-Host '已同步兼容型号索引（BatteryHub / HeadsetControl）：compat-index-seed.txt'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $out 'CompatEngine\headsetcontrol.exe'))) {
+    Write-Host '提示：未找到 CompatEngine\headsetcontrol.exe，HeadsetControl 耳机电量兼容不可用。'
+}
 if (-not (Test-Path -LiteralPath (Join-Path $out 'CompatEngine\WirelessBattery.exe'))) {
     Write-Host '提示：未找到 CompatEngine\WirelessBattery.exe，多品牌扩展引擎不可用（内置驱动不受影响）。'
 }

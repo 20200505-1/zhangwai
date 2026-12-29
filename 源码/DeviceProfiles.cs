@@ -170,6 +170,7 @@ namespace PeripheralBattery
 
         private void EnsureLoaded()
         {
+            bool refreshCache = false;
             lock (_sync)
             {
                 if (_loaded) return;
@@ -209,6 +210,9 @@ namespace PeripheralBattery
                     if (loaded.TryGetValue(seed.Key, out saved))
                     {
                         // 内置官方规格优先，只合并用户端搜索到的额外来源 / 驱动字段
+                        if (saved.Facts == null || saved.Facts.Count != seed.Facts.Count || saved.Verified != seed.Verified
+                            || !string.Equals(saved.Summary ?? "", seed.Summary ?? "", StringComparison.Ordinal))
+                            refreshCache = true;
                         if (saved.Sources != null)
                         {
                             for (int j = 0; j < saved.Sources.Count; j++)
@@ -226,6 +230,8 @@ namespace PeripheralBattery
                 _profiles = loaded;
                 _loaded = true;
             }
+            // 内置资料升级后同步刷新磁盘缓存，避免旧缓存里的错误摘要（如旧的 11200 mAh / 12000 mAh）继续残留
+            if (refreshCache) Save();
         }
 
         private static DeviceProfile CloneProfile(DeviceProfile src)
@@ -463,13 +469,43 @@ namespace PeripheralBattery
         /// </summary>
         public void EnsureDriverLookupAsync(string name, DeviceKind kind, bool force, Action<DeviceProfile> done, Action<string> log)
         {
+            EnsureDriverLookupAsync(name, kind, "", force, done, log);
+        }
+
+        /// <summary>
+        /// 联网查找官方驱动 / 客户端：先合并内置品牌官方入口与同类软件兼容目录（BatteryHub / HeadsetControl），
+        /// 本地命中时直接返回准确入口；未命中再请求 360 / 必应搜索。回调在线程池线程执行。
+        /// </summary>
+        public void EnsureDriverLookupAsync(string name, DeviceKind kind, string vidPid, bool force, Action<DeviceProfile> done, Action<string> log)
+        {
             if (string.IsNullOrEmpty(name)) { if (done != null) done(null); return; }
+            DeviceProfile xib;
+            if (TryBuildXiberiaProfile(name, kind, out xib)) { if (done != null) { try { done(xib); } catch { } } return; }
             EnsureLoaded();
             string key = CompactKey(name);
             if (key.Length == 0) { if (done != null) done(null); return; }
             DeviceProfile profile = GetOrCreateBasic(name, kind);
+            bool localChanged = false;
+            try { localChanged = CompatSupportCatalog.Shared.EnrichProfile(profile, vidPid, name, kind); } catch { }
+            if (localChanged && profile != null)
+            {
+                string stamp = DateTime.UtcNow.ToString("o");
+                profile.DriverCheckedUtc = stamp;
+                profile.UpdatedUtc = stamp;
+                string pk0 = !string.IsNullOrEmpty(profile.Key) ? profile.Key : key;
+                lock (_sync) { _profiles[pk0] = profile; }
+                Save();
+            }
+            bool hasLocalEntry = false;
+            try { hasLocalEntry = CompatSupportCatalog.Shared.HasAnyLocalEntry(vidPid, name, kind); } catch { }
             if (!force && profile != null && IsRecent(profile.DriverCheckedUtc))
             {
+                if (done != null) { try { done(profile); } catch { } }
+                return;
+            }
+            if (hasLocalEntry)
+            {
+                if (log != null) { try { log("driver lookup: " + name.Trim() + " -> 本地官方入口/兼容目录命中 " + (profile != null ? profile.DriverName + " / " + profile.DriverStatus : "")); } catch { } }
                 if (done != null) { try { done(profile); } catch { } }
                 return;
             }
@@ -546,6 +582,7 @@ namespace PeripheralBattery
                                 }
                                 p.DriverCheckedUtc = DateTime.UtcNow.ToString("o");
                                 p.UpdatedUtc = p.DriverCheckedUtc;
+                                try { CompatSupportCatalog.Shared.EnrichProfile(p, vidPid, name, kindCopy); } catch { }
                                 string pk = !string.IsNullOrEmpty(p.Key) ? p.Key : key;
                                 _profiles[pk] = p;
                                 result = p;
@@ -582,6 +619,19 @@ namespace PeripheralBattery
             p.Category = string.IsNullOrEmpty(category) ? "蓝牙设备" : category;
             p.Summary = p.Category;
             p.AutoCollected = true;
+            try
+            {
+                DeviceKind hintKind = DeviceKind.Other;
+                string cat = p.Category;
+                if (cat.IndexOf("鼠标", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Mouse;
+                else if (cat.IndexOf("键盘", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Keyboard;
+                else if (cat.IndexOf("耳机", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Headset;
+                else if (cat.IndexOf("音响", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Speaker;
+                else if (cat.IndexOf("手柄", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Gamepad;
+                else if (cat.IndexOf("手写笔", StringComparison.Ordinal) >= 0) hintKind = DeviceKind.Pen;
+                CompatSupportCatalog.Shared.EnrichProfile(p, "", p.Model, hintKind);
+            }
+            catch { }
             return p;
         }
 
@@ -594,6 +644,8 @@ namespace PeripheralBattery
         public void EnsureProfileAsync(string name, DeviceKind kind, Action<DeviceProfile> done, Action<string> log)
         {
             if (string.IsNullOrEmpty(name)) { if (done != null) done(null); return; }
+            DeviceProfile xib;
+            if (TryBuildXiberiaProfile(name, kind, out xib)) { if (done != null) { try { done(xib); } catch { } } return; }
             EnsureLoaded();
             string key = CompactKey(name);
             if (key.Length == 0) { if (done != null) done(null); return; }
@@ -643,6 +695,8 @@ namespace PeripheralBattery
         public void SearchProfileAsync(string name, DeviceKind kind, Action<DeviceProfile> done, Action<string> log)
         {
             if (string.IsNullOrEmpty(name)) { if (done != null) done(null); return; }
+            DeviceProfile xib;
+            if (TryBuildXiberiaProfile(name, kind, out xib)) { if (done != null) { try { done(xib); } catch { } } return; }
             EnsureLoaded();
             string key = CompactKey(name);
             lock (_sync)
@@ -665,6 +719,16 @@ namespace PeripheralBattery
                 }
                 if (done != null) { try { done(result); } catch { } }
             });
+        }
+
+        /// <summary>v1.0.3：西伯利亚各版本驱动/规格不通用，必须以内置型号目录为准，禁止网页检索用「2000mAh」等泛化规格覆盖。</summary>
+        private static bool TryBuildXiberiaProfile(string name, DeviceKind kind, out DeviceProfile profile)
+        {
+            profile = null;
+            if (!XiberiaDevices.IsXiberiaName(name)) return false;
+            profile = AudioAdaptationCatalog.BuildProfile(name, kind, kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机");
+            if (profile != null) profile = XiberiaDevices.EnrichProfile(profile, name, "");
+            return profile != null;
         }
 
         public bool IsSearching(string name)
@@ -1275,6 +1339,110 @@ namespace PeripheralBattery
             flip6.DriverSearchUrl = "https://www.so.com/s?q=" + Uri.EscapeDataString("JBL Flip 6 官方驱动 客户端 下载");
             flip6.Verified = true;
             list.Add(flip6);
+
+            // v18.68.10：华为无线鼠标 CD26 SE 官方规格资料
+            // 修复联网摘要误把电池参数提取成 11200 mAh、规格只剩 2 项导致资料页信息变少的问题。
+            DeviceProfile cd26 = new DeviceProfile();
+            cd26.Key = "华为cd26se鼠标";
+            cd26.Brand = "HUAWEI";
+            cd26.Model = "华为 CD26 SE 鼠标";
+            cd26.Category = "无线鼠标";
+            cd26.Summary = "无线鼠标 · 2.4G/蓝牙 5.0 双模 · 三设备切换 · 1200 DPI · 约 91 g";
+            cd26.Description = "华为无线鼠标（型号 CD26 SE）是面向办公场景的轻量人体工学鼠标：重量约 91 g，支持 2.4GHz 无线与蓝牙 5.0 双模连接，最多可在 3 台设备间闪速切换，配有 5 个按键与 1200 DPI 传感器，并支持靠近发现。鼠标由 1 节 AA 电池供电，官方标称续航最长约 12 个月（视使用强度与电池容量而定）；2.4G 模式通过机身收纳的 USB 接收器连接，蓝牙模式可在 Windows 蓝牙设置中查看电量。";
+            cd26.Facts.Add(new DeviceFact("设备类型", "无线办公鼠标（人体工学设计）"));
+            cd26.Facts.Add(new DeviceFact("连接方式", "2.4GHz 无线 + 蓝牙 5.0 双模"));
+            cd26.Facts.Add(new DeviceFact("多设备切换", "支持 3 台设备闪速切换"));
+            cd26.Facts.Add(new DeviceFact("按键数量", "5 个按键"));
+            cd26.Facts.Add(new DeviceFact("DPI", "1200 DPI"));
+            cd26.Facts.Add(new DeviceFact("重量", "约 91 g"));
+            cd26.Facts.Add(new DeviceFact("供电方式", "1 节 AA 电池（可更换，随机附带）"));
+            cd26.Facts.Add(new DeviceFact("续航时间", "最长约 12 个月（视使用情况而定）"));
+            cd26.Facts.Add(new DeviceFact("靠近发现", "支持（华为 / HarmonyOS 设备靠近弹窗配对）"));
+            cd26.Facts.Add(new DeviceFact("配色", "黑 / 白 / 灰"));
+            cd26.Facts.Add(new DeviceFact("系统支持", "HarmonyOS 2、iOS 13.1、Android 5.0、Windows 8.1、macOS 10.10、Linux 及以上"));
+            cd26.Facts.Add(new DeviceFact("电量读取", "蓝牙模式由系统蓝牙设置显示；2.4G 模式由掌外 FF1C 兼容驱动尝试读取"));
+            cd26.Facts.Add(new DeviceFact("同类软件兼容", "BatteryHub 电量/充电（硬件 ID 命中）"));
+            cd26.Sources.Add(new DeviceSource("IT之家：华为无线鼠标发布（蓝牙 5.0 / 2.4G 双模、三设备切换、91 g、1200 DPI）", "https://m.sohu.com/a/676823912_114760/"));
+            cd26.Sources.Add(new DeviceSource("HUAWEI Mouse CD26 SE 快速指南（2.4G/蓝牙连接、AA 电池与电量查看）", "http://www.shturl.cc/20ddb9156b360742d1fac3bc0702c844"));
+            cd26.Sources.Add(new DeviceSource("华为授权体验店：CD26 SE 商品参数与 12 个月续航", "https://m.joyelec.cn/product/401802"));
+            cd26.Sources.Add(new DeviceSource("BatteryHub 支持列表（同类软件兼容参考）", "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor#supported-devices"));
+            cd26.DriverName = "BatteryHub 兼容（电量 / 充电）";
+            cd26.DriverUrl = "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor#supported-devices";
+            cd26.DriverStatus = "同类软件兼容（电量 / 充电）· 2.4G 模式由内置 FF1C 驱动尝试读取，是否显示电量以实际设备为准";
+            cd26.DriverSearchUrl = "https://www.bing.com/search?q=" + Uri.EscapeDataString("华为 CD26 SE 鼠标 驱动 固件 下载");
+            cd26.Verified = true;
+            list.Add(cd26);
+
+            // v18.68.11：前行者 X87 键盘内置资料。X87 存在多种配色 / 轴体 / 电池批次（4000 / 10000 / 12000 mAh 等），
+            // 内置资料只写跨版本通用事实与“容量因版本而异”，避免联网摘要把 X87 V2 的 12000 mAh 当成所有 X87。
+            DeviceProfile x87 = new DeviceProfile();
+            x87.Key = "前行者x87键盘";
+            x87.Brand = "EWEADN 前行者";
+            x87.Model = "前行者 X87 键盘";
+            x87.Category = "无线键盘";
+            x87.Summary = "无线键盘 · 87 键 · 三模（2.4G / 蓝牙 / 有线）· Gasket 结构 · RGB 背光";
+            x87.Description = "前行者 X87 是 87 键紧凑布局（80% TKL）客制化机械键盘，支持 2.4G 无线、蓝牙与 USB-C 有线三模连接（视版本），采用 Gasket 结构与多层消音填充，支持全键热插拔与 RGB 背光。掌外通过 2.4G 接收器（USB 硬件 ID 0C45:FEFE，厂商通道 FF60:0061）内置驱动读取电量与连接状态；不同配色、轴体与批次对应 4000 / 10000 / 12000 mAh 等不同电池版本，具体容量以实物或购买页面标注为准。";
+            x87.Facts.Add(new DeviceFact("品牌", "EWEADN 前行者"));
+            x87.Facts.Add(new DeviceFact("设备类型", "87 键客制化机械键盘（80% TKL 紧凑布局）"));
+            x87.Facts.Add(new DeviceFact("连接方式", "2.4G 无线 / 蓝牙 / USB-C 有线（三模，视版本）；掌外通过 2.4G 接收器连接"));
+            x87.Facts.Add(new DeviceFact("按键数量", "87 键（无独立数字小键盘，保留功能键与方向键）"));
+            x87.Facts.Add(new DeviceFact("结构", "Gasket 客制化结构 + 多层消音填充"));
+            x87.Facts.Add(new DeviceFact("轴体", "机械轴，全键热插拔（不同批次可选不同轴体）"));
+            x87.Facts.Add(new DeviceFact("背光", "RGB 背光（约 1600 万色，支持多种灯效）"));
+            x87.Facts.Add(new DeviceFact("键帽", "PBT 键帽（侧刻透光等版本可选）"));
+            x87.Facts.Add(new DeviceFact("电池容量", "因版本而异（常见 4000 / 10000 / 12000 mAh 等版本，以实物批次为准）"));
+            x87.Facts.Add(new DeviceFact("尺寸 / 重量", "约 347–368 × 135–142 × 45–48 mm / 约 0.93–1.1 kg（不同批次略有差异）"));
+            x87.Facts.Add(new DeviceFact("系统支持", "Windows / macOS / Android / iOS（视型号版本）"));
+            x87.Facts.Add(new DeviceFact("2.4G 硬件通道", "USB 接收器 0C45:FEFE · 厂商通道 FF60:0061"));
+            x87.Facts.Add(new DeviceFact("掌外控制", "内置 EWEADN 2.4G 驱动：读取电量、充电状态与连接状态"));
+            x87.Facts.Add(new DeviceFact("官方客户端", "E HUB / EWEADN 网页驱动"));
+            x87.Facts.Add(new DeviceFact("电量读取", "2.4G 接收器 FF60 厂商通道，由掌外内置驱动直接读取"));
+            x87.Sources.Add(new DeviceSource("E HUB 官方驱动入口（EWEADN 前行者）", "https://site.eweadn.cn/driver"));
+            x87.Sources.Add(new DeviceSource("ZOL 中关村在线：前行者 X87 参数", "https://detail.zol.com.cn/ProductComp_param_2121206.html"));
+            x87.Sources.Add(new DeviceSource("京东：前行者 X87 商品参数", "https://item.jd.com/product/Noy_Z8eWMAQAc565BYo1fg.html"));
+            x87.Sources.Add(new DeviceSource("识货：EWEADN 前行者 X87 三模机械键盘参数", "https://www.shihuo.cn/page/goodsDetail?goodsId=6095273"));
+            x87.Sources.Add(new DeviceSource("BatteryHub 支持列表（同类软件兼容参考）", "https://github.com/krisgfx9/Wireless-Device-Battery-Monitor#supported-devices"));
+            x87.DriverName = "掌外内置 EWEADN 2.4G 驱动";
+            x87.DriverUrl = "https://site.eweadn.cn/driver";
+            x87.DriverStatus = "内置驱动已适配：电量 / 充电 / 连接状态（2.4G 接收器 0C45:FEFE）；官方 E HUB 网页驱动入口";
+            x87.DriverSearchUrl = "https://www.bing.com/search?q=" + Uri.EscapeDataString("前行者 X87 键盘 E HUB 驱动 下载");
+            x87.Verified = true;
+            list.Add(x87);
+
+            // v18.68.11：华为 FreeBuds Pro 2 官方规格资料（来源：华为官方规格页 / 华为商城）
+            DeviceProfile fbpro2 = new DeviceProfile();
+            fbpro2.Key = "freebudspro2";
+            fbpro2.Brand = "HUAWEI";
+            fbpro2.Model = "华为 FreeBuds Pro 2";
+            fbpro2.Category = "蓝牙耳机";
+            fbpro2.Summary = "蓝牙耳机 · 11mm 双单元 · 智慧动态降噪 2.0 · 单次 6.5 小时 / 综合 30 小时";
+            fbpro2.Description = "华为 FreeBuds Pro 2 真无线主动降噪耳机：超感知原声双单元（11 mm 四磁体动圈 + 微平板高音单元），支持智慧动态降噪 2.0、通透模式、空间音频与双设备连接。单次音乐播放最长 6.5 小时（关闭降噪）/ 4 小时（开启降噪），配合充电盒最长 30 小时 / 18 小时；耳机约 6.1 g/只，防尘防水 IP54。掌外已通过内置 SPP 协议适配降噪模式、降噪强度、音效与手势设置，并读取左耳 / 右耳 / 充电盒分项电量。";
+            fbpro2.Facts.Add(new DeviceFact("品牌", "HUAWEI 华为"));
+            fbpro2.Facts.Add(new DeviceFact("设备类型", "真无线主动降噪耳机"));
+            fbpro2.Facts.Add(new DeviceFact("发声单元", "超感知原声双单元：11 mm 四磁体动圈 + 微平板振膜高音单元"));
+            fbpro2.Facts.Add(new DeviceFact("频响范围", "14 Hz–48 kHz"));
+            fbpro2.Facts.Add(new DeviceFact("蓝牙版本", "蓝牙 5.2（支持弹窗配对、双设备连接）"));
+            fbpro2.Facts.Add(new DeviceFact("音频编码", "LDAC / AAC / SBC"));
+            fbpro2.Facts.Add(new DeviceFact("降噪", "智慧动态降噪 2.0 · 通透模式 · 静谧通话 1.0"));
+            fbpro2.Facts.Add(new DeviceFact("空间音频", "支持（配合 HarmonyOS 设备）"));
+            fbpro2.Facts.Add(new DeviceFact("续航时间", "单次 6.5 小时（降噪关）/ 4 小时（降噪开）；含盒 30 小时 / 18 小时"));
+            fbpro2.Facts.Add(new DeviceFact("电池容量", "单耳 55 mAh；充电盒 580 mAh"));
+            fbpro2.Facts.Add(new DeviceFact("充电方式", "USB-C 有线 / Qi 无线（2 W）；耳机约 40 分钟，充电盒有线约 1 小时、无线约 120 分钟"));
+            fbpro2.Facts.Add(new DeviceFact("防护等级", "耳机 IP54 防尘防水"));
+            fbpro2.Facts.Add(new DeviceFact("重量", "单耳约 6.1 g ± 0.2 g；充电盒约 52 g"));
+            fbpro2.Facts.Add(new DeviceFact("尺寸", "单耳 29.1×21.8×23.7 mm；充电盒 67.9×24.5×47.5 mm"));
+            fbpro2.Facts.Add(new DeviceFact("操控", "按压（单/双/三击、长按）+ 上下滑动"));
+            fbpro2.Facts.Add(new DeviceFact("掌外控制", "降噪 / 降噪强度 / 音效 / 手势 / 左耳·右耳·充电盒分项电量（SPP）"));
+            fbpro2.Sources.Add(new DeviceSource("华为官方规格页 · HUAWEI FreeBuds Pro 2", "https://consumer.huawei.com/ae/headphones/freebuds-pro-2/specs/"));
+            fbpro2.Sources.Add(new DeviceSource("华为官方规格页（法语区）· HUAWEI FreeBuds Pro 2", "https://consumer.huawei.com/ch-fr/headphones/freebuds-pro-2/specs/"));
+            fbpro2.Sources.Add(new DeviceSource("华为商城 · HUAWEI FreeBuds Pro 2 主要参数", "https://m.vmall.com/product/10086005694824.html"));
+            fbpro2.Sources.Add(new DeviceSource("华为消费者业务 · 官方支持页", "https://consumer.huawei.com/cn/support/"));
+            fbpro2.DriverName = "华为智慧生活 + 掌外内置 FreeBuds 控制（SPP）";
+            fbpro2.DriverUrl = "https://consumer.huawei.com/cn/support/";
+            fbpro2.DriverStatus = "已适配控制（FreeBuds Pro 2）：降噪 / 降噪强度 / 音效 / 手势 · 分项电量";
+            fbpro2.DriverSearchUrl = "https://www.bing.com/search?q=" + Uri.EscapeDataString("华为 FreeBuds Pro 2 官方驱动 华为智慧生活 下载");
+            fbpro2.Verified = true;
+            list.Add(fbpro2);
 
             // JBL 便携音响全系列（39 款，提取自 JBL Portable 6.9.33 内置 product_list_config.json）
             list.AddRange(JblCatalog.CreateSeedProfiles());

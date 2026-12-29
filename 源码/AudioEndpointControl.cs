@@ -220,7 +220,20 @@ namespace PeripheralBattery
         /// <summary>按设备名打开当前处于活动状态的播放端点；找不到或无法激活时 error 给出原因。</summary>
         public static AudioEndpointSession Open(string deviceName, out string error)
         {
+            return OpenInternal(EDataFlow.eRender, deviceName, out error);
+        }
+
+        /// <summary>v1.0.3：按设备名打开当前处于活动状态的录音（麦克风）端点，用于耳机麦克风增益与静音控制。</summary>
+        public static AudioEndpointSession OpenCapture(string deviceName, out string error)
+        {
+            return OpenInternal(EDataFlow.eCapture, deviceName, out error);
+        }
+
+        private static AudioEndpointSession OpenInternal(EDataFlow flow, string deviceName, out string error)
+        {
             error = "";
+            bool capture = flow == EDataFlow.eCapture;
+            string flowLabel = capture ? "录音" : "播放";
             if (string.IsNullOrEmpty(deviceName)) { error = "设备名为空"; return null; }
             IMMDeviceEnumerator en = null;
             IMMDeviceCollection col = null;
@@ -231,11 +244,11 @@ namespace PeripheralBattery
                 IMMDevice def = null;
                 try
                 {
-                    if (en.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out def) == 0 && def != null)
+                    if (en.GetDefaultAudioEndpoint(flow, capture ? ERole.eCommunications : ERole.eMultimedia, out def) == 0 && def != null)
                         def.GetId(out defaultId);
                 }
                 catch { }
-                int hr = en.EnumAudioEndpoints(EDataFlow.eRender, DeviceStateActive, out col);
+                int hr = en.EnumAudioEndpoints(flow, DeviceStateActive, out col);
                 if (hr != 0 || col == null)
                 {
                     error = "系统音频服务暂不可用（0x" + hr.ToString("X8") + "）";
@@ -273,7 +286,7 @@ namespace PeripheralBattery
                 }
                 if (bestDev == null)
                 {
-                    error = "未找到处于活动状态的「" + deviceName + "」播放端点（请确认音响已连接并作为系统播放设备）";
+                    error = "未找到处于活动状态的「" + deviceName + "」" + flowLabel + "端点（请确认设备已连接并在系统声音设置中启用）";
                     return null;
                 }
                 string endpointName = EndpointFriendlyName(bestDev);
@@ -356,6 +369,18 @@ namespace PeripheralBattery
         /// <summary>v18.22：列出全部处于活动状态的 Windows 播放输出设备及当前默认设备。</summary>
         public static List<AudioOutputDevice> ListRenderDevices()
         {
+            return ListDevices(EDataFlow.eRender);
+        }
+
+        /// <summary>v1.0.3：列出全部处于活动状态的 Windows 录音（麦克风）设备及当前默认通信设备。</summary>
+        public static List<AudioOutputDevice> ListCaptureDevices()
+        {
+            return ListDevices(EDataFlow.eCapture);
+        }
+
+        private static List<AudioOutputDevice> ListDevices(EDataFlow flow)
+        {
+            bool capture = flow == EDataFlow.eCapture;
             List<AudioOutputDevice> list = new List<AudioOutputDevice>();
             IMMDeviceEnumerator en = null;
             IMMDeviceCollection col = null;
@@ -366,14 +391,14 @@ namespace PeripheralBattery
                 IMMDevice def = null;
                 try
                 {
-                    if (en.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out def) == 0 && def != null)
+                    if (en.GetDefaultAudioEndpoint(flow, capture ? ERole.eCommunications : ERole.eMultimedia, out def) == 0 && def != null)
                     {
                         def.GetId(out defaultId);
                         Marshal.ReleaseComObject(def);
                     }
                 }
                 catch { }
-                int hr = en.EnumAudioEndpoints(EDataFlow.eRender, DeviceStateActive, out col);
+                int hr = en.EnumAudioEndpoints(flow, DeviceStateActive, out col);
                 if (hr != 0 || col == null) return list;
                 uint count = 0;
                 col.GetCount(out count);
@@ -413,6 +438,37 @@ namespace PeripheralBattery
                 if (en != null) { try { Marshal.ReleaseComObject(en); } catch { } }
             }
             return list;
+        }
+
+        /// <summary>按设备名在当前活动的播放端点中选出最匹配项（默认设备优先）；找不到返回 null。</summary>
+        public static AudioOutputDevice FindRenderDevice(string deviceName)
+        {
+            return FindDevice(ListRenderDevices(), deviceName);
+        }
+
+        /// <summary>按设备名在当前活动的录音端点中选出最匹配项（默认通信设备优先）；找不到返回 null。</summary>
+        public static AudioOutputDevice FindCaptureDevice(string deviceName)
+        {
+            return FindDevice(ListCaptureDevices(), deviceName);
+        }
+
+        private static AudioOutputDevice FindDevice(List<AudioOutputDevice> list, string deviceName)
+        {
+            if (list == null || list.Count == 0) return null;
+            AudioOutputDevice best = null;
+            int bestScore = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                AudioOutputDevice d = list[i];
+                if (d == null) continue;
+                int score = MatchScore(d.Name, deviceName);
+                if (score > bestScore || (score == bestScore && score > 0 && d.IsDefault && best != null && !best.IsDefault))
+                {
+                    best = d;
+                    bestScore = score;
+                }
+            }
+            return bestScore > 0 ? best : null;
         }
 
         /// <summary>当前 Windows 默认播放设备名（失败返回空串）。</summary>
@@ -456,8 +512,19 @@ namespace PeripheralBattery
         /// <summary>把指定播放端点切换为 Windows 默认设备（控制台 / 多媒体 / 通信三种角色一并切换）。</summary>
         public static bool SetDefaultRenderDevice(string deviceId, out string error)
         {
+            return SetDefaultEndpoint(deviceId, "播放", out error);
+        }
+
+        /// <summary>v1.0.3：把指定录音端点设为 Windows 默认麦克风（通信角色优先，同时切换三种角色）。</summary>
+        public static bool SetDefaultCaptureDevice(string deviceId, out string error)
+        {
+            return SetDefaultEndpoint(deviceId, "录音", out error);
+        }
+
+        private static bool SetDefaultEndpoint(string deviceId, string flowLabel, out string error)
+        {
             error = "";
-            if (string.IsNullOrEmpty(deviceId)) { error = "播放设备 ID 为空"; return false; }
+            if (string.IsNullOrEmpty(deviceId)) { error = flowLabel + "设备 ID 为空"; return false; }
             object com = null;
             try
             {
@@ -466,14 +533,14 @@ namespace PeripheralBattery
                 int hr = pc.SetDefaultEndpoint(deviceId, ERole.eConsole);
                 if (hr != 0)
                 {
-                    error = "切换默认播放设备失败（0x" + hr.ToString("X8") + "）";
+                    error = "切换默认" + flowLabel + "设备失败（0x" + hr.ToString("X8") + "）";
                     return false;
                 }
                 int hr2 = pc.SetDefaultEndpoint(deviceId, ERole.eMultimedia);
                 int hr3 = pc.SetDefaultEndpoint(deviceId, ERole.eCommunications);
                 if (hr2 != 0 && hr3 != 0)
                 {
-                    error = "已切换控制台默认输出，但多媒体输出切换失败（0x" + hr2.ToString("X8") + "）";
+                    error = "已切换控制台默认" + flowLabel + "设备，但多媒体角色切换失败（0x" + hr2.ToString("X8") + "）";
                     return false;
                 }
                 lock (OutputCacheGate) { _cachedDefaultAt = DateTime.MinValue; _cachedDefaultDevice = null; }
@@ -481,7 +548,7 @@ namespace PeripheralBattery
             }
             catch (Exception ex)
             {
-                error = "切换默认播放设备失败：" + ex.Message;
+                error = "切换默认" + flowLabel + "设备失败：" + ex.Message;
                 return false;
             }
             finally

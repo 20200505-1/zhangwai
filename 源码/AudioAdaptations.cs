@@ -66,9 +66,15 @@ namespace PeripheralBattery
         /// <summary>为音响/耳机生成内置适配资料（品牌、官方客户端、支持功能、官方页面）。</summary>
         public static DeviceProfile BuildProfile(string name, DeviceKind kind)
         {
+            return BuildProfile(name, kind, null);
+        }
+
+        /// <summary>同上，可指定连接类别（例如 USB / 2.4G 耳机、USB 音响），避免把 USB 音频写成蓝牙。</summary>
+        public static DeviceProfile BuildProfile(string name, DeviceKind kind, string categoryOverride)
+        {
             bool speaker = kind == DeviceKind.Speaker;
-            string displayName = string.IsNullOrEmpty(name) ? "蓝牙音频设备" : name.Trim();
-            string category = speaker ? "蓝牙音响" : "蓝牙耳机";
+            string displayName = string.IsNullOrEmpty(name) ? "音频设备" : name.Trim();
+            string category = !string.IsNullOrEmpty(categoryOverride) ? categoryOverride : (speaker ? "蓝牙音响" : "蓝牙耳机");
             AudioAdaptation a = Match(displayName, speaker ? DeviceKind.Speaker : DeviceKind.Headset);
             string searchUrl = DriverSearchUrl(displayName);
 
@@ -101,6 +107,9 @@ namespace PeripheralBattery
                 AddSource(p, "360搜索：" + displayName + " 驱动", searchUrl);
                 AddSource(p, "必应搜索：" + displayName + " 驱动", BingDriverSearchUrl(displayName));
                 if (string.Equals(a.Key, "apple", StringComparison.OrdinalIgnoreCase)) AppleCatalog.EnrichAudioProfile(p, displayName);
+                // v1.0.3：西伯利亚按具体型号与硬件 ID 给权威资料；标准版 K03S 与 X HUB 型号严格区分
+                if (string.Equals(a.Key, "xiberia", StringComparison.OrdinalIgnoreCase))
+                    p = XiberiaDevices.EnrichProfile(p, displayName, "");
             }
             else
             {
@@ -117,6 +126,35 @@ namespace PeripheralBattery
                 AddSource(p, "360搜索：" + displayName + " 驱动", searchUrl);
                 AddSource(p, "必应搜索：" + displayName + " 驱动", BingDriverSearchUrl(displayName));
             }
+            // 同类软件兼容目录 + 品牌官方入口（BatteryHub / HeadsetControl）：仅补充事实/来源，占位驱动才回填
+            try { CompatSupportCatalog.Shared.EnrichProfile(p, "", displayName, speaker ? DeviceKind.Speaker : DeviceKind.Headset); } catch { }
+            return p;
+        }
+
+        /// <summary>把联网检索回来的资料整理成 USB 音频设备语义（复制一份，不污染共享缓存中的同名蓝牙设备条目）。</summary>
+        public static DeviceProfile AsUsbAudioProfile(DeviceProfile src, DeviceKind kind)
+        {
+            string cat = kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机";
+            if (src == null) return BuildProfile("", kind, cat);
+            if (string.Equals(src.Category, cat, StringComparison.Ordinal)) return src;
+            DeviceProfile p = new DeviceProfile();
+            p.Key = src.Key; p.Brand = src.Brand; p.Model = src.Model;
+            p.Category = cat;
+            p.Summary = string.IsNullOrEmpty(src.Summary) ? cat : src.Summary.Replace("蓝牙耳机", cat).Replace("蓝牙音响", cat);
+            p.Description = (src.Description ?? "").Replace("蓝牙耳机", cat).Replace("蓝牙音响", cat);
+            p.Facts = new List<DeviceFact>();
+            if (src.Facts != null)
+                for (int i = 0; i < src.Facts.Count; i++)
+                    if (src.Facts[i] != null)
+                        p.Facts.Add(new DeviceFact(src.Facts[i].Label, (src.Facts[i].Value ?? "").Replace("蓝牙耳机", cat).Replace("蓝牙音响", cat)));
+            p.Sources = new List<DeviceSource>();
+            if (src.Sources != null)
+                for (int i = 0; i < src.Sources.Count; i++)
+                    if (src.Sources[i] != null) p.Sources.Add(new DeviceSource(src.Sources[i].Title, src.Sources[i].Url));
+            p.Verified = src.Verified; p.AutoCollected = src.AutoCollected; p.Adaptation = src.Adaptation;
+            p.UpdatedUtc = src.UpdatedUtc; p.LastSearchUtc = src.LastSearchUtc;
+            p.DriverName = src.DriverName; p.DriverUrl = src.DriverUrl; p.DriverStatus = src.DriverStatus;
+            p.DriverSearchUrl = src.DriverSearchUrl; p.DriverCheckedUtc = src.DriverCheckedUtc;
             return p;
         }
 
@@ -266,6 +304,11 @@ namespace PeripheralBattery
                 "音效 · ANC · 灯效 · 固件更新",
                 "https://rog.asus.com/cn/support/", "官方客户端",
                 "华硕 ROG 耳机在 Armoury Crate 中管理音效与灯效；本软件读取系统/兼容引擎电量。"));
+            l.Add(E("xiberia", "西伯利亚 XIBERIA", false, "xiberia|西伯利亚|k03s|k03|k06s|k05s|s21|gts68",
+                "西伯利亚官方驱动（按具体型号匹配：标准版免驱 / X HUB / 旧版 7.1）", "https://www.xiberia.net/h-col-105.html",
+                "Windows 播放音量 / 静音 · 麦克风增益 / 静音 · 默认音频设备切换；X HUB 型号的 PEQ / 7.1 / 预设 / OTA 通过官方客户端配置",
+                "https://www.xiberia.net/h-col-105.html", "按型号版本匹配官方驱动（不混装）",
+                "西伯利亚 XIBERIA 不同版本的驱动不通用：标准版 / 进阶版 K03S 使用 Windows USB Audio 免驱；X HUB 适用于 T10 系列、T7 系列、K03S V2 Pro、K03S 超竞版、K03 有线二代、K06S、S21 无线智充版、W30 等型号；K03S 无线版 7.1 使用早期 USB Gaming Headset 7.1 驱动。掌外按设备名与 VID:PID 精确匹配型号，只对需要 X HUB 的型号自动下载官方安装包，并为所有版本提供可直接回读的 Windows 播放 / 麦克风控制。通用 USB 音频没有标准电量上报协议，不伪造电量读数。"));
             l.Add(E("atk", "ATK / VXE", false, "atk|vxe|vgn",
                 "ATK V HUB（官方）", "https://www.atk.store/",
                 "EQ · 固件更新 · 电量",

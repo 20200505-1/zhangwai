@@ -2007,6 +2007,86 @@ namespace PeripheralBattery
                     sb.AppendLine("[adapt] sonyFacts=" + (sonyProf != null && sonyProf.Facts != null ? sonyProf.Facts.Count : 0)
                         + " driver=" + (sonyProf != null ? sonyProf.DriverName : "")
                         + " lifeCompact=" + compact + " lifeFull=" + life);
+                    // v1.0.1：通用 USB / 2.4G 耳机识别与适配资料自检（只读，不伪造电量）
+                    DeviceProfile xibProf = AudioAdaptationCatalog.BuildProfile("XIBERIA K03S", DeviceKind.Headset, "USB / 2.4G 耳机");
+                    XiberiaModel xibModel = XiberiaDevices.Identify("XIBERIA K03S", "10D6:4801");
+                    xibProf = XiberiaDevices.EnrichProfile(xibProf, "XIBERIA K03S", "10D6:4801");
+                    XiberiaModel xibSuper = XiberiaDevices.Identify("XIBERIA K03S 超竞版", "36F9:F016");
+                    XiberiaModel xibWireless = XiberiaDevices.Identify("XIBERIA K03S 无线版 7.1", "");
+                    XiberiaModel xibK06 = XiberiaDevices.Identify("XIBERIA K06S", "");
+                    string xibFakeHtml = "<a href=\"https://files.xiberia.net:9443/d/data/alist-share/XIBERIA%20X%20HUB/XIBERIA%20HUB%20Setup%20v9.9.9.exe?sign=abc\">下载</a>"
+                        + "<span>版本号：V9.9.9</span>";
+                    string xibVer, xibErr;
+                    string xibUrl = XiberiaDevices.ResolveXHubDownloadUrlFromHtml(xibFakeHtml, out xibVer, out xibErr);
+                    bool xibParserOk = xibUrl.StartsWith("https://files.xiberia.net", StringComparison.OrdinalIgnoreCase)
+                        && xibVer == "9.9.9";
+                    bool xibBadHostRejected = string.IsNullOrEmpty(XiberiaDevices.ResolveXHubDownloadUrlFromHtml(
+                        "<a href=\"https://evil.example.com/XIBERIA%20X%20HUB/XIBERIA%20HUB%20Setup.exe\">x</a>", out xibVer, out xibErr));
+                    string xibCachedVer = "";
+                    string xibCachedPath;
+                    bool xibCached = XiberiaDevices.FindCachedXHubInstaller(out xibCachedPath, out xibCachedVer);
+                    List<UsbAudioDeviceInfo> usbAudios = UsbAudioDeviceFinder.EnumeratePresent();
+                    System.Text.StringBuilder usbNames = new System.Text.StringBuilder();
+                    for (int ui = 0; ui < usbAudios.Count; ui++)
+                    {
+                        if (ui > 0) usbNames.Append("，");
+                        usbNames.Append(usbAudios[ui].Name).Append("(").Append(usbAudios[ui].VidPid).Append(usbAudios[ui].HasCapture ? "，耳机" : "，音响").Append(")");
+                    }
+                    sb.AppendLine("[usbaudio] profileCategory=" + xibProf.Category + " brand=" + xibProf.Brand
+                        + " driver=" + xibProf.DriverName + " facts=" + (xibProf.Facts != null ? xibProf.Facts.Count : 0)
+                        + " present=" + usbAudios.Count + " devices=[" + usbNames + "]");
+                    sb.AppendLine("[xiberia] model=" + (xibModel != null ? xibModel.Name : "null")
+                        + " policy=" + (xibModel != null ? xibModel.Policy.ToString() : "")
+                        + " hwid=" + (xibModel != null ? xibModel.HardwareIds : "")
+                        + " profileDriver=" + (xibProf != null ? xibProf.DriverName : "")
+                        + " profileFacts=" + (xibProf != null && xibProf.Facts != null ? xibProf.Facts.Count : 0)
+                        + " superPolicy=" + (xibSuper != null ? xibSuper.Policy.ToString() : "null")
+                        + " wirelessPolicy=" + (xibWireless != null ? xibWireless.Policy.ToString() : "null")
+                        + " k06sPolicy=" + (xibK06 != null ? xibK06.Policy.ToString() : "null")
+                        + " parser=" + xibParserOk + " rejectForeignHost=" + xibBadHostRejected
+                        + " cachedInstaller=" + xibCached + ":" + xibCachedVer);
+                    // v1.0.2：通用外接设备 PnP 发现自检（只读）
+                    List<ExternalDeviceInfo> extDevs = ExternalDeviceFinder.EnumeratePresent();
+                    System.Text.StringBuilder extNames = new System.Text.StringBuilder();
+                    for (int ei = 0; ei < extDevs.Count; ei++)
+                    {
+                        if (ei > 0) extNames.Append("，");
+                        extNames.Append(extDevs[ei].Name).Append("(").Append(extDevs[ei].VidPid).Append("，").Append(extDevs[ei].Category).Append(")");
+                    }
+                    sb.AppendLine("[external] present=" + extDevs.Count + " devices=[" + extNames + "]");
+                    // 兼容目录 / 品牌入口 / HeadsetControl 桥接自检（不接触真实设备）
+                    try
+                    {
+                        sb.AppendLine("[compat] portals=" + BrandAccessCatalog.Count + " models=" + CompatSupportCatalog.Shared.Count
+                            + " ids=" + CompatSupportCatalog.Shared.IdCount + " from=" + CompatSupportCatalog.Shared.LoadedFrom);
+                        OnlineLookupResult cmpWoot = OnlineDriverIndex.Shared.Lookup("373B:1088", "Wooting 80HE", DeviceKind.Keyboard);
+                        sb.AppendLine("[compat] wooting portals=" + cmpWoot.Portals.Count + " compat=" + cmpWoot.Compat.Count
+                            + " badge=" + cmpWoot.BadgeText + " url=" + (cmpWoot.Preferred.Count > 0 ? cmpWoot.Preferred[0].Url : ""));
+                        OnlineLookupResult cmpEw = OnlineDriverIndex.Shared.Lookup("0C45:FEFE", "前行者 A5 无线游戏鼠标", DeviceKind.Mouse);
+                        sb.AppendLine("[compat] eweadn portals=" + cmpEw.Portals.Count + " badge=" + cmpEw.BadgeText
+                            + " portalUrl=" + (cmpEw.Portals.Count > 0 ? cmpEw.Portals[0].Url : ""));
+                        OnlineLookupResult cmpLogi = OnlineDriverIndex.Shared.Lookup("046D:0A9F", "Logitech G535 LIGHTSPEED", DeviceKind.Headset);
+                        sb.AppendLine("[compat] logitech-g535 portals=" + cmpLogi.Portals.Count + " compat=" + cmpLogi.Compat.Count
+                            + " badge=" + cmpLogi.BadgeText + " portalUrl=" + (cmpLogi.Portals.Count > 0 ? cmpLogi.Portals[0].Url : ""));
+                        CompatLookupResult cmpHc = CompatSupportCatalog.Shared.Lookup("046D:0A9F", "Logitech G535 LIGHTSPEED", DeviceKind.Headset);
+                        sb.AppendLine("[compat] headsetcontrol-match=" + cmpHc.HasHeadsetControl + " exact=" + cmpHc.HasExactId
+                            + " features=" + cmpHc.BestHeadsetControlFeatures());
+                        DeviceProfile cmpProf = DeviceProfileStore.Shared.GetOrCreateBasic("Logitech G535 LIGHTSPEED", DeviceKind.Headset);
+                        bool cmpChanged = CompatSupportCatalog.Shared.EnrichProfile(cmpProf, "046D:0A9F", "Logitech G535 LIGHTSPEED", DeviceKind.Headset);
+                        bool cmpHasFact = false;
+                        for (int cf = 0; cf < cmpProf.Facts.Count; cf++)
+                            if (string.Equals(cmpProf.Facts[cf].Label, "同类软件兼容", StringComparison.OrdinalIgnoreCase)) cmpHasFact = true;
+                        sb.AppendLine("[compat] profile changed=" + cmpChanged + " hasCompatFact=" + cmpHasFact + " facts=" + cmpProf.Facts.Count
+                            + " driver=" + cmpProf.DriverName + " status=" + cmpProf.DriverStatus);
+                        HeadsetControlBattery cmpBat = HeadsetControlBridge.QueryTestDevice(AppPaths.HeadsetControlExePath, 6000);
+                        HeadsetControlBattery cmpBadBat;
+                        string cmpBadErr;
+                        bool cmpBadOk = HeadsetControlBridge.TryParseJson("{\"devices\":[{\"battery\":{\"status\":\"BATTERY_UNAVAILABLE\",\"level\":-1}}]}", out cmpBadBat, out cmpBadErr);
+                        sb.AppendLine("[hsc] exe=" + File.Exists(AppPaths.HeadsetControlExePath) + " ok=" + cmpBat.Ok + " level=" + cmpBat.Level
+                            + " voltage=" + cmpBat.VoltageMv + " device=" + cmpBat.DeviceName + " err=" + cmpBat.Error
+                            + " unavailableRejected=" + (!cmpBadOk));
+                    }
+                    catch (Exception cex) { sb.AppendLine("[compat] exception=" + cex.Message); }
                 }
                 catch (Exception mex) { sb.AppendLine("[market] exception=" + mex.Message); }
             }

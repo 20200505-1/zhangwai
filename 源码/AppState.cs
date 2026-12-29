@@ -185,6 +185,8 @@ namespace PeripheralBattery
         public static string ModelIndexCachePath { get { return Path.Combine(DataDir, "letmedrive-index.txt"); } }
         public static string ModelIndexSeedPath { get { return Path.Combine(ExeDir, "letmedrive-index.txt"); } }
         public static string HubExePath { get { return Path.Combine(Path.Combine(ExeDir, "CompatEngine"), "WirelessBattery.exe"); } }
+        public static string HeadsetControlExePath { get { return Path.Combine(Path.Combine(ExeDir, "CompatEngine"), "headsetcontrol.exe"); } }
+        public static string CompatIndexSeedPath { get { return Path.Combine(ExeDir, "compat-index-seed.txt"); } }
     }
 
     public sealed class AppState
@@ -216,17 +218,34 @@ namespace PeripheralBattery
         private readonly AutoResetEvent _wakeMouse = new AutoResetEvent(false);
         private readonly AutoResetEvent _wakeCompx = new AutoResetEvent(false);
         private readonly AutoResetEvent _wakeGt = new AutoResetEvent(false);
+        // v1.0.1：通用 USB / 2.4G 接收器耳机（USB 音频设备）发现线程的即时唤醒句柄
+        private readonly AutoResetEvent _wakeUsbAudio = new AutoResetEvent(false);
+        // v1.0.2：通用外接设备（USB / 2.4G 接收器 / HID 等 PnP 外设）发现线程的即时唤醒句柄
+        private readonly AutoResetEvent _wakeExternal = new AutoResetEvent(false);
+        // v18.69.0：蓝牙连接/设备变化时立即刷新 Windows 蓝牙电量与 JBL 电量，不再干等 5~6 秒轮询周期
+        private readonly AutoResetEvent _wakeWinBtBattery = new AutoResetEvent(false);
+        private readonly AutoResetEvent _wakeJblBattery = new AutoResetEvent(false);
+        private readonly AutoResetEvent _wakeHsc = new AutoResetEvent(false);
+        private readonly Dictionary<string, DateTime> _hscAttemptUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private bool _hscVersionLogged;
         private long _lastDeviceChangePulseTicks;
         private long _lastInputWakeTicks;
+        private long _fastPollUntilTicks;
         private bool _inputWasIdle;
         private int _deviceSettleScheduled;
+        private int _deviceSettleReschedule;
+        private int _inputResumeBurstScheduled;
+        private int _batteryKickScheduled;
         private Thread _keyboardThread;
         private Thread _mouseThread;
         private Thread _compxThread;
         private Thread _gtThread;
         private Thread _hubThread;
+        private Thread _hscThread;
         private Thread _winBtThread;
         private Thread _jblThread;
+        private Thread _usbAudioThread;
+        private Thread _externalThread;
         private volatile bool _jblForceRefresh;
         private sealed class JblAdvTarget { public string Key; public string Name; public JblSpeakerModel Model; }
         private readonly Dictionary<ulong, JblAdvTarget> _jblAdvTargets = new Dictionary<ulong, JblAdvTarget>();
@@ -660,7 +679,9 @@ namespace PeripheralBattery
                 for (int i = 0; i < Config.RemovedDeviceKeys.Count; i++)
                     if (string.Equals(Config.RemovedDeviceKeys[i], key, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
                 if (!exists && (key.StartsWith("btcon:", StringComparison.OrdinalIgnoreCase) || key.StartsWith("hub:", StringComparison.OrdinalIgnoreCase)
-                    || key.StartsWith("appleble:", StringComparison.OrdinalIgnoreCase) || key.StartsWith("xiaodu:", StringComparison.OrdinalIgnoreCase))) Config.RemovedDeviceKeys.Add(key);
+                    || key.StartsWith("appleble:", StringComparison.OrdinalIgnoreCase) || key.StartsWith("xiaodu:", StringComparison.OrdinalIgnoreCase)
+                    || key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase)
+                    || key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))) Config.RemovedDeviceKeys.Add(key);
                 if (!string.IsNullOrEmpty(removedName))
                 {
                     if (Config.RemovedDeviceNames == null) Config.RemovedDeviceNames = new List<string>();
@@ -889,10 +910,22 @@ namespace PeripheralBattery
             _gtThread.IsBackground = true;
             _gtThread.Name = "HuaweiStarryMouseGtPoller";
             _gtThread.Start();
+            _usbAudioThread = new Thread(UsbAudioLoop);
+            _usbAudioThread.IsBackground = true;
+            _usbAudioThread.Name = "UsbAudioDeviceWatcher";
+            _usbAudioThread.Start();
+            _externalThread = new Thread(ExternalDeviceLoop);
+            _externalThread.IsBackground = true;
+            _externalThread.Name = "ExternalPnpDeviceWatcher";
+            _externalThread.Start();
             _hubThread = new Thread(HubLoop);
             _hubThread.IsBackground = true;
             _hubThread.Name = "CompatEngineBridge";
             _hubThread.Start();
+            _hscThread = new Thread(HeadsetControlLoop);
+            _hscThread.IsBackground = true;
+            _hscThread.Name = "HeadsetControlCompat";
+            _hscThread.Start();
             _winBtThread = new Thread(WinBtBatteryLoop);
             _winBtThread.IsBackground = true;
             _winBtThread.Name = "WindowsBluetoothBattery";
@@ -941,6 +974,11 @@ namespace PeripheralBattery
         {
             _jblForceRefresh = true;
             try { DeviceFinder.InvalidateHidCache(); } catch { }
+            // 手动“立即刷新”时同步唤醒 USB 音频 / 通用外接设备监听，立刻重新扫描即插即用设备
+            try { _wakeUsbAudio.Set(); } catch { }
+            try { _wakeExternal.Set(); } catch { }
+            // v18.69.0：连接/刷新时立即补查 Windows 蓝牙电量与 JBL 电量，避免弹窗长时间停在“正在读取电量”
+            KickBatteryRefresh();
             // v18.38.3：启动基线已连接 / 手动刷新时同步查询 FreeBuds 分项电量（带节流，不重复连 SPP）
             try { RefreshConnectedHuaweiBuds(); } catch { }
             _refresh.Set();
@@ -981,37 +1019,65 @@ namespace PeripheralBattery
             try { _wakeMouse.Set(); } catch { }
             try { _wakeCompx.Set(); } catch { }
             try { _wakeGt.Set(); } catch { }
+            try { _wakeUsbAudio.Set(); } catch { }
+            try { _wakeExternal.Set(); } catch { }
+            try { _wakeHsc.Set(); } catch { }
         }
 
-        /// <summary>系统设备节点发生变化时调用（MainForm.WM_DEVICECHANGE 转发），合并突发事件并追加两次落定复查。</summary>
+        /// <summary>系统设备节点发生变化时调用（MainForm.WM_DEVICECHANGE 转发），合并突发事件并追加落定复查。</summary>
         public void NotifyDeviceChange(string reason)
         {
             if (!_started) return;
             long now = DateTime.UtcNow.Ticks;
+            ExtendFastPolling(12);
+            KickBatteryRefresh();
             long prev = Interlocked.Read(ref _lastDeviceChangePulseTicks);
-            if (now - prev > TimeSpan.TicksPerMillisecond * 250)
+            if (now - prev > TimeSpan.TicksPerMillisecond * 200)
             {
                 Interlocked.Exchange(ref _lastDeviceChangePulseTicks, now);
                 Log("device wake: " + (reason ?? "devicechange"));
                 PulseHidWake();
+                StartSettleBurst();
             }
-            if (Interlocked.Exchange(ref _deviceSettleScheduled, 1) == 0)
+            else
             {
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    try
-                    {
-                        // 设备接口出现到能应答查询之间可能有几百毫秒延迟，补两次轻量复查。
-                        if (_stop.WaitOne(520)) return;
-                        Log("device wake: settle HID rescan");
-                        PulseHidWake();
-                        if (_stop.WaitOne(700)) return;
-                        PulseHidWake();
-                    }
-                    catch { }
-                    finally { Interlocked.Exchange(ref _deviceSettleScheduled, 0); }
-                });
+                // v18.69.0：同一批热插拔事件里的后续广播（例如音频端点稍晚到达）也要延长落定复查。
+                Interlocked.Exchange(ref _deviceSettleReschedule, 1);
             }
+        }
+
+        /// <summary>v18.69.0：设备变化后的密集复查窗口——多接口/2.4G 设备通常在 0.3~4 秒内逐个就绪，不能只查一两次就回去睡 3.5~5 秒。</summary>
+        private void StartSettleBurst()
+        {
+            if (Interlocked.Exchange(ref _deviceSettleScheduled, 1) != 0)
+            {
+                Interlocked.Exchange(ref _deviceSettleReschedule, 1);
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    while (!_stop.WaitOne(0))
+                    {
+                        Interlocked.Exchange(ref _deviceSettleReschedule, 0);
+                        // 首次事件已经立即 PulseHidWake；随后在约 4 秒内持续唤醒，覆盖 HID / 音频端点分步就绪。
+                        int[] delays = { 320, 480, 600, 700, 800, 900 };
+                        for (int i = 0; i < delays.Length; i++)
+                        {
+                            if (_stop.WaitOne(delays[i])) return;
+                            PulseHidWake();
+                        }
+                        if (Interlocked.Exchange(ref _deviceSettleReschedule, 0) == 0) break;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _deviceSettleScheduled, 0);
+                    if (Interlocked.Exchange(ref _deviceSettleReschedule, 0) != 0) StartSettleBurst();
+                }
+            });
         }
 
         /// <summary>由 UI 定时器低频调用（约 400ms 一次）：仅在“长时间空闲 → 恢复输入”的瞬间唤醒轮询。</summary>
@@ -1034,10 +1100,63 @@ namespace PeripheralBattery
             if (now - prev < TimeSpan.TicksPerMillisecond * 1200) return;
             Log("device wake: input-resume");
             PulseHidWake();
-            // 无线键鼠刚唤醒时射频链路可能要几百毫秒才稳定：0.9 秒后补查一次，确保首次查询过早也不会漏掉。
+            StartInputResumeBurst();
+        }
+
+        /// <summary>v18.69.0：无线键鼠从休眠唤醒时射频链路与电量通道可能要 1~3 秒才稳定，在首次唤醒后补查几次。</summary>
+        private void StartInputResumeBurst()
+        {
+            if (Interlocked.Exchange(ref _inputResumeBurstScheduled, 1) != 0) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { if (!_stop.WaitOne(900)) PulseHidWake(); } catch { }
+                try
+                {
+                    int[] delays = { 420, 650, 900 };
+                    for (int i = 0; i < delays.Length; i++)
+                    {
+                        if (_stop.WaitOne(delays[i])) return;
+                        PulseHidWake();
+                    }
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref _inputResumeBurstScheduled, 0); }
+            });
+        }
+
+        // v18.69.0：热插拔/唤醒后短时间内改用高频轮询（USB 音频 200ms、外接 PnP 550ms），
+        // 抓住 Windows 音频端点或驱动延后就绪的瞬间，不等下一次长周期。
+        private void ExtendFastPolling(int seconds)
+        {
+            long until = DateTime.UtcNow.Ticks + TimeSpan.TicksPerSecond * Math.Max(1, seconds);
+            long cur = Interlocked.Read(ref _fastPollUntilTicks);
+            if (until > cur) Interlocked.Exchange(ref _fastPollUntilTicks, until);
+        }
+
+        private bool IsFastPolling()
+        {
+            return DateTime.UtcNow.Ticks < Interlocked.Read(ref _fastPollUntilTicks);
+        }
+
+        /// <summary>v18.69.0：收到蓝牙连接或设备变化后立即刷新 Windows 蓝牙电量 / JBL 电量，并在链路稳定后补查两次。</summary>
+        private void KickBatteryRefresh()
+        {
+            try { _wakeWinBtBattery.Set(); } catch { }
+            try { _wakeJblBattery.Set(); } catch { }
+            if (Interlocked.Exchange(ref _batteryKickScheduled, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    int[] delays = { 650, 1050, 1450 };
+                    for (int i = 0; i < delays.Length; i++)
+                    {
+                        if (_stop.WaitOne(delays[i])) return;
+                        try { _wakeWinBtBattery.Set(); } catch { }
+                        try { _wakeJblBattery.Set(); } catch { }
+                    }
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref _batteryKickScheduled, 0); }
             });
         }
 
@@ -1173,8 +1292,8 @@ namespace PeripheralBattery
                 {
                     Log("windows bt battery exception: " + ex.Message);
                 }
-                // v18.68.7：Windows 蓝牙电量变化缓慢，轮询由 3.5s 放宽到 5s，降低 SetupAPI/PnP 查询频率
-                if (!WaitAny(5000)) return;
+                // v18.68.7：Windows 蓝牙电量变化缓慢，轮询放宽到 5s；v18.69.0：连接/设备变化时由 KickBatteryRefresh 立即唤醒补查
+                if (!WaitAny(5000, _wakeWinBtBattery)) return;
             }
         }
 
@@ -1305,7 +1424,8 @@ namespace PeripheralBattery
                 }
                 try { ExpireJblChargeInferenceOnTick(); } catch { }
                 // v18.68.7：仅做蓝牙设备列表识别（连接事件由 BluetoothMonitor 独立监听），轮询放宽到 6s
-                if (!WaitAny(6000))
+                // v18.69.0：蓝牙连接时立即唤醒，JBL 电量/监听目标不必再等 6 秒
+                if (!WaitAny(6000, _wakeJblBattery))
                 {
                     try { JblAdvBatteryWatcher.Stop(); } catch { }
                     return;
@@ -2282,6 +2402,89 @@ namespace PeripheralBattery
             }
         }
 
+        /// <summary>
+        /// HeadsetControl 4.3.0 兼容轮询：
+        /// 仅对 BatteryHub / HeadsetControl 支持列表里可识别的 USB / 2.4G 耳机按 VID:PID 查询真实电量，
+        /// 每轮最多查 2 台、单台 20 秒冷却、4.5 秒超时；查询失败或无电量字段时静默跳过，不伪造读数。
+        /// </summary>
+        private void HeadsetControlLoop()
+        {
+            if (!WaitAny(3500)) return;
+            while (true)
+            {
+                try
+                {
+                    if (!_hscVersionLogged)
+                    {
+                        _hscVersionLogged = true;
+                        string ver = HeadsetControlBridge.VersionLabel;
+                        if (!File.Exists(AppPaths.HeadsetControlExePath)) ver += "（未找到 exe）";
+                        Log("headsetcontrol compat loop started: " + ver + ", compat seed=" + CompatSupportCatalog.Shared.Count
+                            + " models / " + CompatSupportCatalog.Shared.IdCount + " vid:pid (" + CompatSupportCatalog.Shared.LoadedFrom + ")");
+                    }
+                    List<string> keys = new List<string>();
+                    List<string> vids = new List<string>();
+                    List<string> names = new List<string>();
+                    DateTime now = DateTime.UtcNow;
+                    lock (_lock)
+                    {
+                        foreach (KeyValuePair<string, DeviceState> kv in _map)
+                        {
+                            DeviceState d = kv.Value;
+                            if (d == null || !d.Connected || d.HasPercent || d.HasParts) continue;
+                            if (d.Kind != DeviceKind.Headset) continue;
+                            string key = d.Key ?? "";
+                            if (!key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase)
+                                && !key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase)) continue;
+                            string id = OnlineDriverIndex.ExtractVidPid(d.VidPid);
+                            if (id.Length != 9) continue;
+                            DateTime last;
+                            if (_hscAttemptUtc.TryGetValue(key, out last) && (now - last).TotalSeconds < 20.0) continue;
+                            keys.Add(key); vids.Add(id); names.Add(d.Name ?? "");
+                        }
+                    }
+                    int queried = 0;
+                    for (int i = 0; i < keys.Count && queried < 2; i++)
+                    {
+                        if (!CompatSupportCatalog.Shared.HasHeadsetControlMatch(vids[i], names[i])) continue;
+                        lock (_lock) { _hscAttemptUtc[keys[i]] = DateTime.UtcNow; }
+                        queried++;
+                        HeadsetControlBattery bat = HeadsetControlBridge.QueryBattery(AppPaths.HeadsetControlExePath, vids[i], 4500);
+                        if (!bat.Ok) continue;
+                        bool updated = false;
+                        lock (_lock)
+                        {
+                            DeviceState d;
+                            if (!_map.TryGetValue(keys[i], out d) || d == null || !d.Connected || d.Kind != DeviceKind.Headset) continue;
+                            // 其它引擎已提供更准确的分项电量（AirPods / JBL / 华为等）时不覆盖
+                            if (d.HasPercent || d.HasParts) continue;
+                            d.HasPercent = true;
+                            d.Percent = Math.Max(0, Math.Min(100, bat.Level));
+                            d.Charging = bat.Charging;
+                            d.Live = true;
+                            d.Connected = true;
+                            d.UpdatedUtc = DateTime.UtcNow;
+                            d.Note = "HeadsetControl 兼容（电量）";
+                            updated = true;
+                        }
+                        if (updated)
+                        {
+                            Log("headsetcontrol battery: " + names[i] + " -> " + bat.Level + "% (" + vids[i] + ")");
+                            try { SaveCache(); } catch { }
+                            RaiseChanged();
+                            EmitUpdateFor(keys[i]);
+                        }
+                    }
+                    if (!WaitAny(12000, _wakeHsc)) return;
+                }
+                catch (Exception ex)
+                {
+                    Log("headsetcontrol loop exception: " + ex.Message);
+                    if (!WaitAny(30000, _wakeHsc)) return;
+                }
+            }
+        }
+
         // ------------------------------------------------------------------
         // 设备连接提醒（蓝牙设备由 BluetoothMonitor 触发；键鼠由轮询恢复触发）
         // ------------------------------------------------------------------
@@ -2311,6 +2514,10 @@ namespace PeripheralBattery
                 string note = !string.IsNullOrEmpty(d.Note) ? d.Note : "蓝牙音响";
                 second = "已连接 · " + note;
             }
+            else if (d.Key != null && d.Key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(d.Note))
+                second = "已连接 · " + d.Note;
+            else if (d.Key != null && d.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+                second = "已自动识别 · " + (string.IsNullOrEmpty(d.Note) ? "已匹配驱动与设备资料" : d.Note);
             else second = "已连接";
             return d.Name + "\n" + second;
         }
@@ -2631,6 +2838,14 @@ namespace PeripheralBattery
                 // 不再用通用网页搜索结果覆盖插件资料/驱动，避免把“小度智能音箱 2S”错写成通用蓝牙音响参数。
                 DeviceProfile prof = d.Profile;
                 bool pluginOwnedProfile = !string.IsNullOrEmpty(d.PluginIcon) && prof != null && prof.HasFacts();
+                if (d.Key != null && d.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 外接设备：连接时已用 PnP + 在线驱动索引即时生成名称/硬件 ID/驱动/资料来源；
+                    // 只有未匹配到驱动索引时才后台联网查找专用驱动，不拿通用名称覆盖已识别的硬件信息。
+                    if (!pluginOwnedProfile && (prof == null || !prof.Verified || string.IsNullOrEmpty(prof.DriverName)))
+                        EnsureAudioDriverAsync(d.Key, name, d.Kind);
+                    continue;
+                }
                 if (!pluginOwnedProfile) EnsureAudioProfileAsync(d.Key, name, d.Kind);
                 bool hasVerifiedDriver = prof != null && !string.IsNullOrEmpty(prof.DriverName) && prof.Verified;
                 if (!pluginOwnedProfile && !hasVerifiedDriver)
@@ -2650,6 +2865,23 @@ namespace PeripheralBattery
             {
                 lock (_lock) { _profileEnsureBusy.Remove(key); }
                 if (p == null) return;
+                if (key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase))
+                {
+                    p = AudioAdaptationCatalog.AsUsbAudioProfile(p, kind);
+                    // v1.0.3：西伯利亚各版本驱动不通用，资料由型号目录权威给出；网页检索不能把标准版 K03S 猜成 2000mAh 或 X HUB 型号
+                    string xibId = XiberiaDevices.VidPidFromKey(key);
+                    if (XiberiaDevices.IsXiberiaName(name) || XiberiaDevices.IsKnownHardwareId(xibId))
+                    {
+                        DeviceProfile bp = AudioAdaptationCatalog.BuildProfile(name, kind, kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机");
+                        if (bp != null) p = XiberiaDevices.EnrichProfile(bp, name, xibId);
+                    }
+                    else if (p != null && !p.HasFacts())
+                    {
+                        DeviceProfile bp = AudioAdaptationCatalog.BuildProfile(name, kind, kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机");
+                        if (bp != null) p = bp;
+                    }
+                    try { CompatSupportCatalog.Shared.EnrichProfile(p, XiberiaDevices.VidPidFromKey(key), name, kind); } catch { }
+                }
                 bool changed = false;
                 lock (_lock)
                 {
@@ -2685,9 +2917,33 @@ namespace PeripheralBattery
         /// <summary>任何已连接设备：联网查找官方驱动/客户端页面并更新适配资料。</summary>
         private void EnsureAudioDriverAsync(string key, string name, DeviceKind kind)
         {
-            DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, false, delegate(DeviceProfile p)
+            string lookupVidPid = "";
+            lock (_lock)
+            {
+                DeviceState cur;
+                if (_map.TryGetValue(key, out cur) && cur != null && !string.IsNullOrEmpty(cur.VidPid)) lookupVidPid = cur.VidPid;
+            }
+            if (string.IsNullOrEmpty(lookupVidPid)) lookupVidPid = XiberiaDevices.VidPidFromKey(key);
+            DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, lookupVidPid, false, delegate(DeviceProfile p)
             {
                 if (p == null) return;
+                if (key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase))
+                {
+                    p = AudioAdaptationCatalog.AsUsbAudioProfile(p, kind);
+                    string xibId = XiberiaDevices.VidPidFromKey(key);
+                    if (XiberiaDevices.IsXiberiaName(name) || XiberiaDevices.IsKnownHardwareId(xibId))
+                    {
+                        DeviceProfile bp = AudioAdaptationCatalog.BuildProfile(name, kind, kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机");
+                        if (bp != null) p = XiberiaDevices.EnrichProfile(bp, name, xibId);
+                    }
+                    try { CompatSupportCatalog.Shared.EnrichProfile(p, lookupVidPid, name, kind); } catch { }
+                }
+                else if (key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+                {
+                    DeviceProfile existingExt = null;
+                    lock (_lock) { DeviceState cur; if (_map.TryGetValue(key, out cur)) existingExt = cur.Profile; }
+                    p = ExternalDeviceCatalog.MergeExternalFacts(existingExt, p);
+                }
                 bool changed = false;
                 lock (_lock)
                 {
@@ -2725,6 +2981,17 @@ namespace PeripheralBattery
                         ? DeviceProfileStore.Shared.Lookup(d.Name, true)
                         : DeviceProfileStore.Shared.GetOrCreateBasic(d.Name, d.Kind);
                     if (p == null) p = DeviceProfileStore.Shared.GetOrCreateBasic(d.Name, d.Kind);
+                    if (d.Key != null && d.Key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string xibId = XiberiaDevices.VidPidFromKey(d.Key);
+                        if (XiberiaDevices.IsXiberiaName(d.Name) || XiberiaDevices.IsKnownHardwareId(xibId))
+                        {
+                            DeviceProfile xp = AudioAdaptationCatalog.BuildProfile(d.Name, d.Kind, d.Kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机");
+                            if (xp != null) p = XiberiaDevices.EnrichProfile(xp, d.Name, xibId);
+                        }
+                    }
+                    if (p != null && d.Key != null && d.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+                        p = ExternalDeviceCatalog.MergeExternalFacts(d.Profile, p);
                     if (p != null)
                     {
                         string oldSig = d.Profile != null ? d.Profile.Signature() : "";
@@ -2738,6 +3005,298 @@ namespace PeripheralBattery
                 }
             }
             if (any) RaiseChanged();
+        }
+
+        // ───────────────────────── 通用 USB / 2.4G 音频设备（USB 音频耳机 / 音响）─────────────────────────
+
+        /// <summary>
+        /// v1.0.1：后台低频轮询活动 USB 音频端点，识别所有免驱 USB 耳机 / 2.4G 接收器耳机 / USB 音响；
+        /// 只维护连接卡片、连接弹窗与适配资料/驱动检索，通用 USB 音频没有标准电量协议时不伪造电量。
+        /// </summary>
+        private void UsbAudioLoop()
+        {
+            while (true)
+            {
+                try { HandleUsbAudioDevices(UsbAudioDeviceFinder.EnumeratePresent()); }
+                catch (Exception ex) { Log("usb audio exception: " + ex.Message); }
+                // v18.69.0：常态 800ms 轻量读注册表；设备变化/唤醒后的 12 秒窗口内改用 200ms 快速轮询
+                if (!WaitAny(IsFastPolling() ? 200 : 800, _wakeUsbAudio)) return;
+            }
+        }
+
+        private void HandleUsbAudioDevices(List<UsbAudioDeviceInfo> list)
+        {
+            if (list == null) list = new List<UsbAudioDeviceInfo>();
+            bool changed = false;
+            List<string> newKeys = new List<string>();
+            List<string> newNames = new List<string>();
+            List<DeviceKind> newKinds = new List<DeviceKind>();
+            List<string> newVidPids = new List<string>();
+            List<string> removedLog = new List<string>();
+            lock (_lock)
+            {
+                HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    UsbAudioDeviceInfo info = list[i];
+                    if (info == null || string.IsNullOrEmpty(info.Key)) continue;
+                    present.Add(info.Key);
+                    // 用户手动移除过的设备：本次连接期间保持隐藏，拔出后清除标记，下次插入重新识别并弹窗
+                    if (_removedKeys.Contains(info.Key)) continue;
+                    DeviceKind kind = info.HasCapture ? DeviceKind.Headset : DeviceKind.Speaker;
+                    string via = "USB / 2.4G 接收器";
+                    string note = "免驱音频 · 暂无电量";
+                    string category = kind == DeviceKind.Speaker ? "USB 音响" : "USB / 2.4G 耳机";
+                    DeviceState d;
+                    if (!_map.TryGetValue(info.Key, out d))
+                    {
+                        d = new DeviceState();
+                        d.Key = info.Key;
+                        d.Name = string.IsNullOrEmpty(info.Name) ? "USB 音频设备" : info.Name;
+                        d.Kind = kind;
+                        d.IsExtra = true;
+                        d.Via = via;
+                        d.Note = note;
+                        d.Source = "USB 音频设备监听";
+                        d.VidPid = info.VidPid;
+                        d.Connected = true;
+                        d.Live = false;
+                        d.HasPercent = false;
+                        d.Percent = 0;
+                        d.Charging = false;
+                        d.Profile = AudioAdaptationCatalog.BuildProfile(d.Name, kind, category);
+                        XiberiaModel xibModel = XiberiaDevices.Identify(d.Name, info.VidPid);
+                        if (xibModel != null)
+                        {
+                            d.Profile = XiberiaDevices.EnrichProfile(d.Profile, d.Name, info.VidPid);
+                            string xibNote = XiberiaDevices.CardNote(d.Name, info.VidPid, note);
+                            if (!string.IsNullOrEmpty(xibNote)) d.Note = xibNote;
+                        }
+                        try { CompatSupportCatalog.Shared.EnrichProfile(d.Profile, info.VidPid, d.Name, kind); } catch { }
+                        d.UpdatedUtc = DateTime.UtcNow;
+                        _map[d.Key] = d;
+                        changed = true;
+                        _activeNoticeKey = d.Key;
+                        newKeys.Add(d.Key);
+                        newNames.Add(d.Name);
+                        newKinds.Add(kind);
+                        newVidPids.Add(info.VidPid);
+                    }
+                    else
+                    {
+                        bool itemChanged = false;
+                        string name = string.IsNullOrEmpty(info.Name) ? "USB 音频设备" : info.Name;
+                        if (d.Name != name) { d.Name = name; itemChanged = true; }
+                        if (d.Kind != kind) { d.Kind = kind; itemChanged = true; }
+                        if (d.Via != via) { d.Via = via; itemChanged = true; }
+                        if (d.Source != "USB 音频设备监听") { d.Source = "USB 音频设备监听"; itemChanged = true; }
+                        if (d.VidPid != info.VidPid) { d.VidPid = info.VidPid; itemChanged = true; }
+                        if (!d.Connected) { d.Connected = true; itemChanged = true; }
+                        if (string.IsNullOrEmpty(d.Note)) { d.Note = note; itemChanged = true; }
+                        if (d.Profile == null)
+                        {
+                            d.Profile = AudioAdaptationCatalog.BuildProfile(name, kind, category);
+                            itemChanged = true;
+                        }
+                        if (d.Profile != null)
+                        {
+                            string oldCompatSig = d.Profile.Signature();
+                            try
+                            {
+                                if (CompatSupportCatalog.Shared.EnrichProfile(d.Profile, info.VidPid, name, kind)
+                                    && d.Profile.Signature() != oldCompatSig) itemChanged = true;
+                            }
+                            catch { }
+                        }
+                        XiberiaModel xibModel = XiberiaDevices.Identify(name, info.VidPid);
+                        if (xibModel != null)
+                        {
+                            DeviceProfile xibProfile = AudioAdaptationCatalog.BuildProfile(name, kind, category);
+                            if (xibProfile != null) xibProfile = XiberiaDevices.EnrichProfile(xibProfile, name, info.VidPid);
+                            string oldSig = d.Profile != null ? d.Profile.Signature() : "";
+                            if (xibProfile != null && oldSig != xibProfile.Signature())
+                            {
+                                d.Profile = xibProfile;
+                                itemChanged = true;
+                            }
+                            string xibNote = XiberiaDevices.CardNote(name, info.VidPid, note);
+                            if (!string.IsNullOrEmpty(xibNote) && d.Note != xibNote)
+                            {
+                                d.Note = xibNote;
+                                itemChanged = true;
+                            }
+                        }
+                        if (itemChanged) changed = true;
+                    }
+                }
+                // 已拔出 / 关闭的 USB 音频设备：移除卡片；若用户曾手动移除，清除隐藏标记等待下次重新插入
+                List<string> gone = new List<string>();
+                foreach (KeyValuePair<string, DeviceState> kv in _map)
+                    if (kv.Key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase) && !present.Contains(kv.Key))
+                        gone.Add(kv.Key);
+                foreach (string rk in _removedKeys)
+                    if (rk.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase) && !present.Contains(rk) && !gone.Contains(rk))
+                        gone.Add(rk);
+                for (int i = 0; i < gone.Count; i++)
+                {
+                    string gk = gone[i];
+                    if (_removedKeys.Contains(gk)) { ClearRemovedKeyLocked(gk); removedLog.Add(gk + " (removed marker cleared)"); }
+                    DeviceState old;
+                    if (_map.TryGetValue(gk, out old))
+                    {
+                        removedLog.Add((old.Name ?? "") + " [" + gk + "]");
+                        _map.Remove(gk);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) RaiseChanged();
+            if (newKeys.Count > 0) { try { _wakeHsc.Set(); } catch { } }
+            for (int i = 0; i < newKeys.Count; i++)
+            {
+                Log("usb audio connected: " + newNames[i] + " (" + newVidPids[i] + ") [" + newKeys[i] + "]");
+                EmitNotice(new ConnectionNotice
+                {
+                    Key = newKeys[i],
+                    Title = "设备已连接",
+                    Kind = newKinds[i],
+                    IsUpdate = false,
+                    Message = newNames[i] + "\n已连接 · " + (XiberiaDevices.CardNote(newNames[i], newVidPids[i], "USB / 2.4G 接收器 · 免驱音频 · 暂无电量") ?? "免驱音频")
+                });
+            }
+            for (int i = 0; i < removedLog.Count; i++) Log("usb audio removed: " + removedLog[i]);
+        }
+
+        // ───────────────────────── 通用外接设备（USB / 2.4G 接收器 / HID 等 PnP 外设）─────────────────────────
+
+        /// <summary>
+        /// v1.0.2：自动发现任意外接即插即用设备（USB 外接设备、2.4G/HID 接收器、手柄、摄像头、存储、手机等），
+        /// 按物理 USB 设备聚合，识别后即时建卡、弹窗并匹配在线驱动索引与设备资料；已由专用通道管理的设备不重复显示。
+        /// </summary>
+        private void ExternalDeviceLoop()
+        {
+            while (true)
+            {
+                try { HandleExternalDevices(ExternalDeviceFinder.EnumeratePresent()); }
+                catch (Exception ex) { Log("external device exception: " + ex.Message); }
+                // v18.69.0：常态 1800ms；热插拔/唤醒后的快速窗口内 550ms，及时抓住分步就绪的 PnP 节点
+                if (!WaitAny(IsFastPolling() ? 550 : 1800, _wakeExternal)) return;
+            }
+        }
+
+        private void HandleExternalDevices(List<ExternalDeviceInfo> list)
+        {
+            if (list == null) list = new List<ExternalDeviceInfo>();
+            HashSet<string> audioVidPids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                List<UsbAudioDeviceInfo> audios = UsbAudioDeviceFinder.EnumeratePresent();
+                for (int i = 0; i < audios.Count; i++)
+                    if (audios[i] != null && !string.IsNullOrEmpty(audios[i].VidPid)) audioVidPids.Add(audios[i].VidPid);
+            }
+            catch { }
+
+            bool changed = false;
+            List<ExternalDeviceInfo> newInfos = new List<ExternalDeviceInfo>();
+            List<string> removedLog = new List<string>();
+            lock (_lock)
+            {
+                HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    ExternalDeviceInfo info = list[i];
+                    if (info == null || string.IsNullOrEmpty(info.Key) || string.IsNullOrEmpty(info.VidPid)) continue;
+                    present.Add(info.Key);
+                    if (_removedKeys.Contains(info.Key)) continue; // 用户手动移除的设备：拔出重插后再提示
+                    // 已由 USB 音频监听 / 固定 2.4G 键鼠种子 / 其他卡片或插件管理的设备，不重复建卡
+                    if (audioVidPids.Contains(info.VidPid)) continue;
+                    if (string.Equals(info.VidPid, "0C45:FEFE", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(info.VidPid, "12D1:10D1", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(info.VidPid, "12D1:10DD", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(info.VidPid, "3554:FA09", StringComparison.OrdinalIgnoreCase)) continue;
+                    bool covered = false;
+                    foreach (KeyValuePair<string, DeviceState> kv in _map)
+                    {
+                        if (kv.Key.Equals(info.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrEmpty(kv.Value.VidPid) && string.Equals(kv.Value.VidPid, info.VidPid, StringComparison.OrdinalIgnoreCase))
+                        { covered = true; break; }
+                    }
+                    if (covered) continue;
+
+                    DeviceState d;
+                    if (!_map.TryGetValue(info.Key, out d))
+                    {
+                        d = new DeviceState();
+                        d.Key = info.Key;
+                        d.Name = info.Name;
+                        d.Kind = info.Kind;
+                        d.IsExtra = true;
+                        d.Via = info.Via;
+                        d.Note = "点击设备资料查看驱动与信息";
+                        d.Source = "Windows 即插即用（PNP）";
+                        d.VidPid = info.VidPid;
+                        d.Connected = true;
+                        d.Live = false;
+                        d.HasPercent = false;
+                        d.Percent = 0;
+                        d.Charging = false;
+                        d.Profile = ExternalDeviceCatalog.BuildProfile(info);
+                        d.UpdatedUtc = DateTime.UtcNow;
+                        _map[d.Key] = d;
+                        changed = true;
+                        _activeNoticeKey = d.Key;
+                        newInfos.Add(info);
+                    }
+                    else
+                    {
+                        bool itemChanged = false;
+                        if (d.Name != info.Name) { d.Name = info.Name; itemChanged = true; }
+                        if (d.Kind != info.Kind) { d.Kind = info.Kind; itemChanged = true; }
+                        if (d.Via != info.Via) { d.Via = info.Via; itemChanged = true; }
+                        if (d.VidPid != info.VidPid) { d.VidPid = info.VidPid; itemChanged = true; }
+                        if (!d.Connected) { d.Connected = true; itemChanged = true; }
+                        if (d.Profile == null) { d.Profile = ExternalDeviceCatalog.BuildProfile(info); itemChanged = true; }
+                        else if (itemChanged || d.Profile.Category == null || d.Profile.Category.IndexOf("USB", StringComparison.OrdinalIgnoreCase) < 0)
+                            d.Profile = ExternalDeviceCatalog.AsExternalProfile(d.Profile, info.Category);
+                        if (itemChanged) changed = true;
+                    }
+                }
+                // 已拔出的外接设备移除卡片；用户曾移除的设备拔出后清除标记，下次插入重新识别
+                List<string> gone = new List<string>();
+                foreach (KeyValuePair<string, DeviceState> kv in _map)
+                    if (kv.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && !present.Contains(kv.Key))
+                        gone.Add(kv.Key);
+                foreach (string rk in _removedKeys)
+                    if (rk.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && !present.Contains(rk) && !gone.Contains(rk))
+                        gone.Add(rk);
+                for (int i = 0; i < gone.Count; i++)
+                {
+                    string gk = gone[i];
+                    if (_removedKeys.Contains(gk)) { ClearRemovedKeyLocked(gk); removedLog.Add(gk + " (removed marker cleared)"); }
+                    DeviceState old;
+                    if (_map.TryGetValue(gk, out old))
+                    {
+                        removedLog.Add((old.Name ?? "") + " [" + gk + "]");
+                        _map.Remove(gk);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) RaiseChanged();
+            for (int i = 0; i < newInfos.Count; i++)
+            {
+                ExternalDeviceInfo info = newInfos[i];
+                Log("external device connected: " + info.Name + " (" + info.VidPid + ", " + info.PnpClass + ") [" + info.Key + "]");
+                EmitNotice(new ConnectionNotice
+                {
+                    Key = info.Key,
+                    Title = "发现外接设备",
+                    Kind = info.Kind,
+                    IsUpdate = false,
+                    Message = info.Name + "\n已自动识别 · 点击设备资料查看驱动与信息"
+                });
+            }
+            for (int i = 0; i < removedLog.Count; i++) Log("external device removed: " + removedLog[i]);
         }
 
         /// <summary>
@@ -4131,7 +4690,7 @@ namespace PeripheralBattery
                         e.Note = string.IsNullOrEmpty(bridgeDet) ? "已连接" : bridgeDet;
                     extras.Add(e);
                 }
-                // replace extras（保留蓝牙连接监听、Compx、华为 MCU 与华为星跃 GT）
+                // replace extras（保留蓝牙连接监听、USB 音频监听、Compx、华为 MCU 与华为星跃 GT）
                 List<string> oldExtraKeys = new List<string>();
                 List<string> oldExtraSig = new List<string>();
                 foreach (KeyValuePair<string, DeviceState> kv in _map)
@@ -4139,6 +4698,8 @@ namespace PeripheralBattery
                     if (kv.Value.IsExtra && !kv.Key.StartsWith("btcon:", StringComparison.Ordinal)
                         && !kv.Key.StartsWith("appleble:", StringComparison.Ordinal)
                         && !kv.Key.StartsWith("xiaodu:", StringComparison.OrdinalIgnoreCase)
+                        && !kv.Key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase)
+                        && !kv.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase)
                         && kv.Key != CompxKey && kv.Key != HuaweiGtKey
                         && !kv.Key.StartsWith("huawei:mcu:", StringComparison.Ordinal))
                     {

@@ -465,9 +465,11 @@ namespace PeripheralBattery
             {
                 try
                 {
-                    // Let Me Drive 只提供键盘网页驱动，且必须基于 USB VID:PID；蓝牙耳机/鼠标不参与匹配。
-                    if (d.Kind == DeviceKind.Keyboard && !string.IsNullOrEmpty(d.VidPid))
-                        d.Online = OnlineDriverIndex.Shared.Lookup(d.VidPid, d.Name);
+                    string onlineId = OnlineDriverIndex.ExtractVidPid(d.VidPid);
+                    // 所有带具体 VID:PID 的设备都参与匹配：键鼠命中网页驱动，音频 / 外设命中品牌官方入口，
+                    // 支持列表内的型号再附带 BatteryHub / HeadsetControl 兼容参考；蓝牙地址等非 4:4 硬件 ID 跳过。
+                    if (onlineId.Length == 9)
+                        d.Online = OnlineDriverIndex.Shared.Lookup(onlineId, d.Name, d.Kind);
                     else
                         d.Online = null;
                 }
@@ -699,41 +701,75 @@ namespace PeripheralBattery
         private void ShowOnlineDriver(DeviceState d)
         {
             if (d == null || d.Online == null || !d.Online.HasAny) return;
-            List<OnlineDriverEntry> list = d.Online.Preferred;
-            if (list.Count == 1)
+            List<OnlineDriverEntry> all = d.Online.Preferred;
+            if (all.Count == 1)
             {
-                OpenUrl(list[0].Url);
+                OpenUrl(all[0].Url);
                 return;
             }
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
-            bool usingExact = d.Online.Exact.Count > 0;
-            ToolStripMenuItem head = new ToolStripMenuItem(usingExact ? "选择对应的网页驱动：" : "同 VID:PID 候选（不保证全部适配你的具体型号）：");
-            head.Enabled = false;
-            menu.Items.Add(head);
-            int max = Math.Min(list.Count, 40);
-            for (int i = 0; i < max; i++)
+            int added = 0;
+            List<OnlineDriverEntry> web = d.Online.WebPreferred;
+            if (web.Count > 0)
             {
-                OnlineDriverEntry e = list[i];
-                string label = e.Name;
-                if (!string.IsNullOrEmpty(e.Features)) label += "  ·  " + e.Features;
-                ToolStripMenuItem item = new ToolStripMenuItem(label);
-                string url = e.Url;
-                item.Click += delegate { OpenUrl(url); };
-                menu.Items.Add(item);
+                bool usingExact = d.Online.Exact.Count > 0;
+                ToolStripMenuItem head = new ToolStripMenuItem(usingExact ? "网页驱动（选择对应入口）：" : "同 VID:PID 候选（不保证全部适配你的具体型号）：");
+                head.Enabled = false;
+                menu.Items.Add(head);
+                int maxWeb = Math.Min(web.Count, 30);
+                for (int i = 0; i < maxWeb; i++) AddOnlineDriverMenuItem(menu, web[i]);
+                added += maxWeb;
+                if (web.Count > maxWeb)
+                {
+                    ToolStripMenuItem more = new ToolStripMenuItem("…… 仅显示前 " + maxWeb + " 款，共 " + web.Count + " 款");
+                    more.Enabled = false;
+                    menu.Items.Add(more);
+                }
             }
-            if (list.Count > max)
+            if (d.Online.Portals.Count > 0)
             {
-                ToolStripMenuItem more = new ToolStripMenuItem("…… 仅显示前 " + max + " 款，共 " + list.Count + " 款");
-                more.Enabled = false;
-                menu.Items.Add(more);
+                if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem head = new ToolStripMenuItem("品牌官方入口（驱动 / 客户端 / 支持页）：");
+                head.Enabled = false;
+                menu.Items.Add(head);
+                int maxPortal = Math.Min(d.Online.Portals.Count, 6);
+                for (int i = 0; i < maxPortal; i++) AddOnlineDriverMenuItem(menu, d.Online.Portals[i]);
+                added += maxPortal;
             }
+            if (d.Online.Compat.Count > 0)
+            {
+                if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem head = new ToolStripMenuItem("同类软件兼容参考（不自动安装，以支持列表为准）：");
+                head.Enabled = false;
+                menu.Items.Add(head);
+                for (int i = 0; i < d.Online.Compat.Count; i++) AddOnlineDriverMenuItem(menu, d.Online.Compat[i]);
+                added += d.Online.Compat.Count;
+            }
+            if (added == 0) return;
             menu.Show(Cursor.Position);
+        }
+
+        private void AddOnlineDriverMenuItem(ContextMenuStrip menu, OnlineDriverEntry e)
+        {
+            if (menu == null || e == null || string.IsNullOrEmpty(e.Url)) return;
+            string label = string.IsNullOrEmpty(e.Name) ? "打开入口" : e.Name;
+            if (!string.IsNullOrEmpty(e.Features)) label += "  ·  " + e.Features;
+            ToolStripMenuItem item = new ToolStripMenuItem(label);
+            string url = e.Url;
+            item.Click += delegate { OpenUrl(url); };
+            menu.Items.Add(item);
         }
 
         private void OpenUrl(string url)
         {
             if (string.IsNullOrEmpty(url)) return;
+            if (CrocirisDevices.IsHubUrl(url))
+            {
+                string appErr;
+                if (CrocirisDevices.TryOpenHubInAppWindow(out appErr)) return;
+                try { _state.Log("open official web driver app-window failed, fallback browser: " + appErr + " url=" + url); } catch { }
+            }
             try { Process.Start(url); }
             catch (Exception ex)
             {
@@ -1288,6 +1324,15 @@ namespace PeripheralBattery
                 if (h != null)
                 {
                     try { h(m.WParam.ToInt32()); } catch { }
+                }
+            }
+            else if (m.Msg == 0x0218 && m.WParam.ToInt32() == 0x0012) // WM_POWERBROADCAST / PBT_APMRESUMEAUTOMATIC
+            {
+                // v18.69.0：睡眠唤醒后蓝牙/2.4G 设备常稍后才回连，唤醒轮询提前进入落定复查窗口
+                Action<int> h = DeviceChanged;
+                if (h != null)
+                {
+                    try { h(0x7FFF); } catch { }
                 }
             }
         }
@@ -2158,11 +2203,13 @@ namespace PeripheralBattery
                 }
                 else
                 {
-                    // 小度等无电量但已注册设备设置页（含插件注册）的设备：右侧明确展示「可控制」；其余无电量设备保持原有显示
+                    // 小度等无电量但已注册设备设置页（含插件注册）的设备：右侧明确展示「可控制」；USB 音频仅识别连接与资料；其余无电量设备保持原有显示
                     bool xiaoduControllable = IsControllableDevice(d);
-                    pct = xiaoduControllable ? "可控制" : (d.Kind == DeviceKind.Speaker ? "仅资料" : "--");
-                    pctColor = (xiaoduControllable || d.Kind == DeviceKind.Speaker) ? Color.FromArgb(255, deep) : Color.FromArgb(255, 100, 116, 139);
-                    pctFont = (xiaoduControllable || d.Kind == DeviceKind.Speaker) ? _fCardName : _fPct;
+                    bool usbAudioOnly = d.Key != null && d.Key.StartsWith("usbaudio:", StringComparison.OrdinalIgnoreCase);
+                    bool externalOnly = d.Key != null && d.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase);
+                    pct = xiaoduControllable ? "可控制" : ((d.Kind == DeviceKind.Speaker || usbAudioOnly || externalOnly) ? "仅资料" : "--");
+                    pctColor = (xiaoduControllable || d.Kind == DeviceKind.Speaker || usbAudioOnly || externalOnly) ? Color.FromArgb(255, deep) : Color.FromArgb(255, 100, 116, 139);
+                    pctFont = (xiaoduControllable || d.Kind == DeviceKind.Speaker || usbAudioOnly || externalOnly) ? _fCardName : _fPct;
                 }
 
                 float textW;

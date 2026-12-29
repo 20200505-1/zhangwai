@@ -118,7 +118,7 @@ namespace PeripheralBattery
             // v18.68.9：系统设备节点变化 → 立即唤醒 HID 轮询与蓝牙监听，连接弹窗不再等 4~5 秒轮询间隔
             _main.DeviceChanged = delegate(int wp)
             {
-                try { _state.NotifyDeviceChange("devicechange"); } catch { }
+                try { _state.NotifyDeviceChange(wp == 0x7FFF ? "power-resume" : "devicechange"); } catch { }
                 try { if (_btMonitor != null) _btMonitor.Poke(); } catch { }
             };
             _pages = new GlassPageHost(_main, delegate { _main.ShowMainWindow(); }, delegate { return _exiting; });
@@ -209,6 +209,13 @@ namespace PeripheralBattery
                 _state.Start();
                 EnsurePluginsForState();
                 _state.Log("online model index loaded: " + OnlineDriverIndex.Shared.EntryCount + " models / " + OnlineDriverIndex.Shared.IdCount + " vid:pid (" + OnlineDriverIndex.Shared.LoadedFrom + ")");
+                try
+                {
+                    CompatSupportCatalog.Shared.Load();
+                    _state.Log("compat support catalog loaded: " + CompatSupportCatalog.Shared.Count + " models / " + CompatSupportCatalog.Shared.IdCount
+                        + " vid:pid, brand portals " + BrandAccessCatalog.Count + " (" + CompatSupportCatalog.Shared.LoadedFrom + ")");
+                }
+                catch (Exception cex) { _state.Log("compat support catalog load failed: " + cex.Message); }
                 OnlineDriverIndex.Shared.RefreshIfStaleAsync(delegate
                 {
                     try

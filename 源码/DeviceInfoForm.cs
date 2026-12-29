@@ -16,10 +16,23 @@ namespace PeripheralBattery
     /// </summary>
     public sealed class DeviceInfoForm : Form
     {
-        private const float W = 680f;
+        private const float BaseW = 680f;
+        private const float MinW = 560f;
+        private const float MaxDesignH = 800f;
+        private const float BodyViewTop = 68f;
+        // 窗口宽度在 MinW~BaseW 间随当前屏幕可用宽度自适应，默认统一为 680
+        private float W = BaseW;
         private float _h = 768f;
         private float _descHeight = 74f;
         private float _footerTop = 706f;
+        private float _factsHeight = 150f;
+        private float _driverTop = 342f;
+        private float _descTop = 462f;
+        private float _scrollOffset = 0f;
+        private float _maxScroll = 0f;
+        private float[] _factRowHeights = new float[0];
+        private bool _drawingBody = false;
+        private readonly HashSet<string> _bodyHitKeys = new HashSet<string>();
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -67,7 +80,7 @@ namespace PeripheralBattery
         private readonly Font _fSmall = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font _fTiny = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font _fSmallB = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fVal = new Font("Microsoft YaHei UI", 10.8f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fVal = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
         private readonly Font _fButton = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
 
         private readonly Dictionary<string, RectangleF> _hits = new Dictionary<string, RectangleF>();
@@ -125,6 +138,7 @@ namespace PeripheralBattery
             ShowInTaskbar = false;
             KeyPreview = true;
             RelayoutForDescription(false);
+            try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged; } catch { }
             BackColor = Color.FromArgb(238, 246, 255);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -139,29 +153,141 @@ namespace PeripheralBattery
 
         private static Color Ink { get { return GlassUi.Ink; } }
 
-        /// <summary>按当前设备说明的实际换行高度动态调整说明卡片与窗口高度，避免文字被底部裁切。</summary>
+        /// <summary>当前所在屏幕的工作区；未创建句柄时优先使用鼠标所在屏幕，失败则退回主屏。</summary>
+        private Rectangle CurrentWorkingArea()
+        {
+            try
+            {
+                Screen s = null;
+                if (IsHandleCreated) s = Screen.FromHandle(Handle);
+                else if (Visible) s = Screen.FromRectangle(Bounds);
+                else s = Screen.FromPoint(Cursor.Position);
+                if (s == null) s = Screen.PrimaryScreen;
+                return s != null ? s.WorkingArea : Rectangle.Empty;
+            }
+            catch { return Rectangle.Empty; }
+        }
+
+        /// <summary>把窗口夹紧到屏幕工作区内，避免小屏或分辨率变化后底部按钮/标题超出可见区域。</summary>
+        private void ClampToWorkArea(Rectangle wa)
+        {
+            if (wa.Width <= 0 || wa.Height <= 0) return;
+            int x = Left;
+            int y = Top;
+            if (x + Width > wa.Right) x = wa.Right - Width;
+            if (x < wa.Left) x = wa.Left;
+            if (y + Height > wa.Bottom) y = wa.Bottom - Height;
+            if (y < wa.Top) y = wa.Top;
+            if (x != Left || y != Top) Location = new Point(x, y);
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action(delegate
+                {
+                    if (IsDisposed) return;
+                    RelayoutForDescription(true);
+                }));
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 自适应布局：规格参数全部按实际换行高度展开（每格高度按同一行最高值对齐），
+        /// 设备说明同样按内容增高；窗口宽度和高度按当前屏幕工作区自适应：
+        /// 宽度默认统一 680（窄屏可缩至 560），高度按内容紧凑收缩，上限为屏幕可用高度的 78% 且不超过 800；
+        /// 内容超出可用高度时固定标题栏与底栏，正文区域支持滚轮 / 方向键 / PageUp / PageDown 滚动。
+        /// </summary>
         private void RelayoutForDescription(bool keepCenter)
         {
+            Rectangle wa = CurrentWorkingArea();
+            float availW = wa.Width > 0 ? wa.Width - 48f : BaseW;
+            W = Math.Max(MinW, Math.Min(BaseW, availW));
             string desc = _profile != null && !string.IsNullOrEmpty(_profile.Description)
                 ? _profile.Description
                 : "暂无设备说明；联网检索后可自动补充型号摘要。";
-            float textW = W - 48f - 36f;
-            float measured = 0f;
+            float cardW = W - 48f;
+            float innerW = cardW - 36f;
+            float tileW = (innerW - 12f) / 2f;
+            float descTextH = 60f;
+            List<float> rowHeights = new List<float>();
             try
             {
                 using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
                 using (StringFormat sf = new StringFormat())
                 {
                     sf.Trimming = StringTrimming.EllipsisCharacter;
-                    measured = g.MeasureString(desc, _fBody, new SizeF(Math.Max(80f, textW - 6f), 2000f), sf).Height;
+                    descTextH = g.MeasureString(desc, _fBody, new SizeF(Math.Max(80f, innerW - 6f), 2000f), sf).Height;
+                    int n = _profile != null && _profile.Facts != null ? _profile.Facts.Count : 0;
+                    if (n > 0)
+                    {
+                        for (int i = 0; i < n; i += 2)
+                        {
+                            float h1 = FactTileHeight(g, _profile.Facts[i], i == n - 1 && (n % 2) == 1 ? innerW : tileW);
+                            float h2 = (i + 1 < n) ? FactTileHeight(g, _profile.Facts[i + 1], tileW) : 0f;
+                            rowHeights.Add(Math.Max(h1, h2));
+                        }
+                    }
                 }
             }
-            catch { measured = 60f; }
-            float textH = Math.Max(40f, (float)Math.Ceiling(measured) + 8f);
-            float cardH = Math.Max(74f, 26f + textH + 10f);
-            float footerTop = 622f + cardH + 10f;
-            float newH = footerTop + 38f + 24f;
-            _descHeight = cardH;
+            catch
+            {
+                descTextH = 60f;
+                rowHeights.Clear();
+                int n = _profile != null && _profile.Facts != null ? _profile.Facts.Count : 0;
+                for (int i = 0; i < n; i += 2) rowHeights.Add(82f);
+            }
+            _factRowHeights = rowHeights.ToArray();
+            float factsTop = 184f;
+            if (_factRowHeights.Length == 0)
+            {
+                _factsHeight = 150f;
+            }
+            else
+            {
+                float total = 16f; // 底部留白
+                for (int i = 0; i < _factRowHeights.Length; i++)
+                {
+                    total += _factRowHeights[i];
+                    if (i < _factRowHeights.Length - 1) total += 10f;
+                }
+                _factsHeight = 50f + total; // 50 = 标题区 + 顶部间距
+            }
+            float textH = Math.Max(40f, (float)Math.Ceiling(descTextH) + 8f);
+            float descCardH = Math.Max(74f, 26f + textH + 10f);
+            float driverTop = factsTop + _factsHeight + 8f;
+            float descTop = driverTop + 112f + 8f;
+            float bodyEnd = descTop + descCardH;
+            float fullH = bodyEnd + 10f + 38f + 24f;
+            // 紧凑统一：高度按内容自然收缩，但不无限拉高；大屏上限 800，小屏按可用高度 78% 收缩
+            float workH = wa.Height > 0 ? wa.Height : 1080f;
+            float maxH = Math.Max(460f, Math.Min(MaxDesignH, workH * 0.78f));
+            float newH;
+            float footerTop;
+            float bodyViewTop = BodyViewTop;
+            if (fullH <= maxH)
+            {
+                newH = fullH;
+                footerTop = bodyEnd + 10f;
+                _maxScroll = 0f;
+                _scrollOffset = 0f;
+            }
+            else
+            {
+                newH = maxH;
+                footerTop = newH - 24f - 38f;
+                float viewH = Math.Max(160f, (footerTop - 10f) - bodyViewTop);
+                float contentH = (bodyEnd - bodyViewTop) + 12f;
+                _maxScroll = Math.Max(0f, contentH - viewH);
+                if (_scrollOffset > _maxScroll) _scrollOffset = _maxScroll;
+                if (_scrollOffset < 0f) _scrollOffset = 0f;
+            }
+            _driverTop = driverTop;
+            _descTop = descTop;
+            _descHeight = descCardH;
             _footerTop = footerTop;
             _h = newH;
             int newW = (int)Math.Round(W);
@@ -176,6 +302,38 @@ namespace PeripheralBattery
             {
                 ClientSize = new Size(newW, newHpx);
             }
+            if (keepCenter && IsHandleCreated) ClampToWorkArea(wa);
+        }
+
+        private const float FactTilePadX = 14f;
+        private const float FactTilePadTop = 11f;
+        private const float FactTilePadBottom = 11f;
+        private const float FactLabelHeight = 16f;
+        private const float FactLabelGap = 4f;
+        private const float FactRowGap = 10f;
+        private const float FactsContentTop = 50f;
+
+        private float MeasureFactValueHeight(Graphics g, string text, float textW)
+        {
+            if (string.IsNullOrEmpty(text)) return 18f;
+            try
+            {
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Trimming = StringTrimming.None;
+                    sf.FormatFlags = StringFormatFlags.LineLimit;
+                    SizeF sz = g.MeasureString(text, _fVal, new SizeF(Math.Max(60f, textW - 6f), 2000f), sf);
+                    return Math.Max(18f, (float)Math.Ceiling(sz.Height) + 3f);
+                }
+            }
+            catch { return 42f; }
+        }
+
+        private float FactTileHeight(Graphics g, DeviceFact fact, float tileW)
+        {
+            float textW = Math.Max(80f, tileW - FactTilePadX * 2f);
+            float valueH = MeasureFactValueHeight(g, fact != null ? fact.Value : "", textW);
+            return FactTilePadTop + FactLabelHeight + FactLabelGap + valueH + FactTilePadBottom;
         }
         private static Color Muted { get { return Color.FromArgb(255, 71, 85, 105); } }
         private static Color SoftInk { get { return Color.FromArgb(255, 30, 41, 59); } }
@@ -248,6 +406,7 @@ namespace PeripheralBattery
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             try { GlassUi.AppearanceChanged -= OnAppearanceChanged; } catch { }
+            try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
             try
@@ -299,6 +458,15 @@ namespace PeripheralBattery
                         _searching = false;
                         if (p != null)
                         {
+                            // v1.0.3：西伯利亚手动检索也必须保留按 VID:PID 确认的型号资料，不能回退到网页猜测的容量/驱动
+                            string xibId = _device != null ? (_device.VidPid ?? "") : "";
+                            XiberiaModel xibModel = XiberiaDevices.Identify(_deviceName, xibId);
+                            if (xibModel != null)
+                            {
+                                DeviceProfile xp = AudioAdaptationCatalog.BuildProfile(_deviceName, _deviceKind,
+                                    _profile != null ? _profile.Category : null);
+                                if (xp != null) p = XiberiaDevices.EnrichProfile(xp, _deviceName, xibId);
+                            }
                             _profile = p;
                             RelayoutForDescription(true);
                             if (p.HasFacts())
@@ -331,7 +499,12 @@ namespace PeripheralBattery
         private void OpenSource(DeviceSource s)
         {
             if (s == null || string.IsNullOrEmpty(s.Url)) return;
-            try { Process.Start(new ProcessStartInfo(s.Url) { UseShellExecute = true }); }
+            try
+            {
+                string appErr;
+                if (CrocirisDevices.IsHubUrl(s.Url) && CrocirisDevices.TryOpenHubInAppWindow(out appErr)) return;
+                Process.Start(new ProcessStartInfo(s.Url) { UseShellExecute = true });
+            }
             catch { }
         }
 
@@ -370,18 +543,34 @@ namespace PeripheralBattery
 
         private void Reg(string key, RectangleF rect)
         {
+            if (_drawingBody)
+            {
+                rect.Y -= _scrollOffset;
+                _bodyHitKeys.Add(key);
+            }
             _hits[key] = rect;
             _hitOrder.Add(key);
+        }
+
+        private RectangleF BodyViewClip()
+        {
+            return new RectangleF(0f, BodyViewTop, W, Math.Max(20f, (_footerTop - 10f) - BodyViewTop));
         }
 
         private string HitAt(Point p)
         {
             PointF pt = new PointF(p.X, p.Y);
+            RectangleF bodyClip = BodyViewClip();
             for (int i = _hitOrder.Count - 1; i >= 0; i--)
             {
                 string k = _hitOrder[i];
                 RectangleF r;
-                if (_hits.TryGetValue(k, out r) && r.Contains(pt)) return k;
+                if (_hits.TryGetValue(k, out r) && r.Contains(pt))
+                {
+                    // 正文区域可滚动：滚出可见区域或被顶/底栏遮挡的按钮不响应命中
+                    if (_bodyHitKeys.Contains(k) && !bodyClip.Contains(pt)) continue;
+                    return k;
+                }
             }
             if (p.Y <= 60) return "title";
             return "";
@@ -507,7 +696,8 @@ namespace PeripheralBattery
             Invalidate();
             string name = _deviceName;
             DeviceKind kind = _deviceKind;
-            DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, manual, delegate(DeviceProfile p)
+            string lookupVidPid = _device != null && !string.IsNullOrEmpty(_device.VidPid) ? _device.VidPid : "";
+            DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, lookupVidPid, manual, delegate(DeviceProfile p)
             {
                 try
                 {
@@ -544,8 +734,35 @@ namespace PeripheralBattery
             if (_profile == null) return;
             string url = !string.IsNullOrEmpty(_profile.DriverUrl) ? _profile.DriverUrl : _profile.DriverSearchUrl;
             if (string.IsNullOrEmpty(url)) { StartDriverLookup(); return; }
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            try
+            {
+                string appErr;
+                if (CrocirisDevices.IsHubUrl(url) && CrocirisDevices.TryOpenHubInAppWindow(out appErr)) return;
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
             catch { }
+        }
+
+        private void SetScroll(float value)
+        {
+            if (_maxScroll <= 0f) return;
+            float v = Math.Max(0f, Math.Min(_maxScroll, value));
+            if (Math.Abs(v - _scrollOffset) < 0.1f) return;
+            _scrollOffset = v;
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (_maxScroll > 0f)
+            {
+                int lines = 3;
+                try { lines = SystemInformation.MouseWheelScrollLines; } catch { }
+                if (lines <= 0) lines = 3;
+                float step = Math.Max(48f, Math.Min(160f, lines * 28f));
+                SetScroll(_scrollOffset - (e.Delta / 120f) * step);
+            }
+            base.OnMouseWheel(e);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -555,6 +772,17 @@ namespace PeripheralBattery
             {
                 e.Handled = true;
                 Close();
+                return;
+            }
+            if (_maxScroll > 0f)
+            {
+                float page = Math.Max(120f, BodyViewClip().Height * 0.82f);
+                if (e.KeyCode == Keys.Down) { SetScroll(_scrollOffset + 44f); e.Handled = true; }
+                else if (e.KeyCode == Keys.Up) { SetScroll(_scrollOffset - 44f); e.Handled = true; }
+                else if (e.KeyCode == Keys.PageDown) { SetScroll(_scrollOffset + page); e.Handled = true; }
+                else if (e.KeyCode == Keys.PageUp) { SetScroll(_scrollOffset - page); e.Handled = true; }
+                else if (e.KeyCode == Keys.Home) { SetScroll(0f); e.Handled = true; }
+                else if (e.KeyCode == Keys.End) { SetScroll(_maxScroll); e.Handled = true; }
             }
         }
 
@@ -566,6 +794,7 @@ namespace PeripheralBattery
         {
             _hits.Clear();
             _hitOrder.Clear();
+            _bodyHitKeys.Clear();
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -583,11 +812,26 @@ namespace PeripheralBattery
                 g.FillRectangle(wash, 12f, 12f, W - 24f, _h - 24f);
 
             DrawTitleBar(g);
-            DrawSummaryCard(g);
-            DrawFactsCard(g);
-            DrawDriverCard(g);
-            DrawDescriptionCard(g);
+            // 正文（摘要 / 规格参数 / 适配驱动 / 设备说明）统一在可滚动裁剪区域内绘制，标题栏与底栏固定
+            RectangleF bodyClip = BodyViewClip();
+            GraphicsState bodyState = g.Save();
+            try
+            {
+                g.SetClip(bodyClip, CombineMode.Intersect);
+                g.TranslateTransform(0f, -_scrollOffset);
+                _drawingBody = true;
+                DrawSummaryCard(g);
+                DrawFactsCard(g);
+                DrawDriverCard(g);
+                DrawDescriptionCard(g);
+            }
+            finally
+            {
+                _drawingBody = false;
+                g.Restore(bodyState);
+            }
             DrawFooter(g);
+            DrawScrollBar(g, bodyClip);
             DrawHintToast(g);
         }
 
@@ -670,6 +914,7 @@ namespace PeripheralBattery
                 string batt = ShortFact("电池容量");
                 if (batt.Length == 0) batt = ShortFact("电池能量");
                 string play = ShortFact("续航时间");
+                if (play.Length == 0) play = ShortFact("续航与充电");
                 if (batt.Length == 0 && play.Length == 0)
                 {
                     string readFact = ShortFact("电量读取");
@@ -723,9 +968,9 @@ namespace PeripheralBattery
             if (string.IsNullOrEmpty(play)) return "";
             try
             {
-                Match m = Regex.Match(play, @"最长\s*\d+(?:\.\d+)?\s*(?:小时|分钟|天)");
+                Match m = Regex.Match(play, @"最长\s*(?:约\s*)?\d+(?:\.\d+)?\s*(?:个月|小时|分钟|天|年)");
                 if (m.Success) return m.Value;
-                m = Regex.Match(play, @"\d+(?:\.\d+)?\s*(?:小时|分钟|天)");
+                m = Regex.Match(play, @"\d+(?:\.\d+)?\s*(?:个月|小时|分钟|天|年)");
                 if (m.Success) return m.Value;
             }
             catch { }
@@ -734,60 +979,82 @@ namespace PeripheralBattery
 
         private void DrawFactsCard(Graphics g)
         {
-            RectangleF card = new RectangleF(24f, 184f, W - 48f, 310f);
+            RectangleF card = new RectangleF(24f, 184f, W - 48f, _factsHeight);
             GlassUi.DrawGlassPanel(g, card, 20f, 184, 142, Color.White, true, 55, 7f);
 
             using (SolidBrush tb = new SolidBrush(Ink))
                 g.DrawString("规格参数", _fH3, tb, new PointF(card.X + 20f, card.Y + 13f));
             int factCount = _profile != null && _profile.Facts != null ? _profile.Facts.Count : 0;
             string hint = factCount > 0 ? ("共 " + factCount + " 项 · " + (_profile.Verified ? "官方规格" : "公开资料整理")) : "等待补充";
+            if (factCount > 0 && _maxScroll > 0.5f) hint += " · 滚轮查看更多";
             DrawText(g, hint, _fSmall, Muted, card.X + 20f, card.Y + 13f, card.Width - 40f, 20f, StringAlignment.Far, StringAlignment.Center, true);
-
-            using (Pen sep = new Pen(Color.FromArgb(105, 255, 255, 255), 1f))
-                g.DrawLine(sep, card.X + 20f, card.Y + 42f, card.Right - 20f, card.Y + 42f);
 
             if (factCount == 0)
             {
                 using (SolidBrush pb = new SolidBrush(Ink))
-                    g.DrawString("暂未收录「" + _deviceName + "」的具体参数", _fH3, pb, new RectangleF(card.X + 20f, card.Y + 98f, card.Width - 40f, 26f), Center());
+                    g.DrawString("暂未收录「" + _deviceName + "」的具体参数", _fH3, pb, new RectangleF(card.X + 20f, card.Y + 58f, card.Width - 40f, 26f), Center());
                 string tip = _searching
                     ? "正在联网搜索公开网页，自动提取电池、续航、蓝牙版本等参数…"
                     : "点击下方「联网搜索并更新资料」，软件会自动从公开网页提取参数并缓存到本地";
                 using (SolidBrush sb = new SolidBrush(SoftInk))
-                    g.DrawString(tip, _fBody, sb, new RectangleF(card.X + 44f, card.Y + 134f, card.Width - 88f, 52f), CenterWrap());
+                    g.DrawString(tip, _fBody, sb, new RectangleF(card.X + 34f, card.Y + 90f, card.Width - 68f, 46f), CenterWrap());
                 return;
             }
 
-            int cols = 2;
-            int rows = Math.Min(4, (factCount + 1) / 2);
             float padX = 18f;
-            float gapX = 10f;
-            float gapY = 8f;
-            float tileW = (card.Width - padX * 2f - gapX) / cols;
-            float tileH = 54f;
-            float startY = card.Y + 52f;
-            for (int i = 0; i < factCount && i < 8; i++)
+            float gapX = 12f;
+            float innerW = card.Width - padX * 2f;
+            float tileW = (innerW - gapX) / 2f;
+            float y = card.Y + FactsContentTop;
+            for (int row = 0; row < _factRowHeights.Length; row++)
             {
-                int col = i % cols;
-                int row = i / cols;
-                RectangleF tile = new RectangleF(card.X + padX + col * (tileW + gapX), startY + row * (tileH + gapY), tileW, tileH);
-                using (GraphicsPath tp = GlassUi.Round(tile, 13f))
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(132, 255, 255, 255)))
-                using (Pen border = new Pen(Color.FromArgb(170, 255, 255, 255), 1f))
+                int i1 = row * 2;
+                int i2 = i1 + 1;
+                float h = _factRowHeights[row];
+                bool single = i2 >= factCount;
+                RectangleF r1 = new RectangleF(card.X + padX, y, single ? innerW : tileW, h);
+                DrawFactTile(g, r1, _profile.Facts[i1]);
+                if (!single)
                 {
-                    g.FillPath(fill, tp);
-                    g.DrawPath(border, tp);
+                    RectangleF r2 = new RectangleF(card.X + padX + tileW + gapX, y, tileW, h);
+                    DrawFactTile(g, r2, _profile.Facts[i2]);
                 }
-                DeviceFact f = _profile.Facts[i];
-                DrawText(g, f.Label ?? "", _fSmall, Muted, tile.X + 12f, tile.Y + 6f, tile.Width - 24f, 16f, StringAlignment.Near, StringAlignment.Center, true);
-                // v18.68：规格值先按宽度自适应缩小字号，仍放不下再省略，避免“44.1 k...”这类关键信息被裁掉
-                DrawFittedSingleLine(g, f.Value ?? "", _fVal, Ink, tile.X + 12f, tile.Y + 24f, tile.Width - 24f, 22f, StringAlignment.Near, 7.4f);
+                y += h + FactRowGap;
+            }
+        }
+
+        /// <summary>单个规格磁贴：标签在上、值在下，值按宽度完整换行显示，不再单行省略。</summary>
+        private void DrawFactTile(Graphics g, RectangleF tile, DeviceFact f)
+        {
+            using (GraphicsPath tp = GlassUi.Round(tile, 13f))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(138, 255, 255, 255)))
+            using (Pen border = new Pen(Color.FromArgb(180, 255, 255, 255), 1f))
+            {
+                g.FillPath(fill, tp);
+                g.DrawPath(border, tp);
+            }
+            if (f == null) return;
+            DrawText(g, f.Label ?? "", _fSmall, Muted, tile.X + FactTilePadX, tile.Y + 9f, tile.Width - FactTilePadX * 2f, FactLabelHeight, StringAlignment.Near, StringAlignment.Center, true);
+            string value = f.Value ?? "";
+            if (value.Length == 0) return;
+            float textX = tile.X + FactTilePadX;
+            float textY = tile.Y + 9f + FactLabelHeight + FactLabelGap;
+            float textW = tile.Width - FactTilePadX * 2f;
+            float textH = tile.Bottom - textY - 7f;
+            using (SolidBrush vb = new SolidBrush(Ink))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Near;
+                sf.LineAlignment = StringAlignment.Near;
+                sf.Trimming = StringTrimming.None;
+                sf.FormatFlags = 0;
+                g.DrawString(value, _fVal, vb, new RectangleF(textX, textY, textW, textH + 2f), sf);
             }
         }
 
         private void DrawDriverCard(Graphics g)
         {
-            RectangleF card = new RectangleF(24f, 502f, W - 48f, 112f);
+            RectangleF card = new RectangleF(24f, _driverTop, W - 48f, 112f);
             GlassUi.DrawGlassPanel(g, card, 18f, 168, 128, Color.White, true, 55, 7f);
             using (SolidBrush tb = new SolidBrush(Ink))
                 g.DrawString("适配与驱动", _fSmallB, tb, new PointF(card.X + 18f, card.Y + 9f));
@@ -811,8 +1078,14 @@ namespace PeripheralBattery
 
             RectangleF openRect = new RectangleF(card.Right - 18f - 112f, card.Y + 78f, 112f, 28f);
             bool hasUrl = _profile != null && (!string.IsNullOrEmpty(_profile.DriverUrl) || !string.IsNullOrEmpty(_profile.DriverSearchUrl));
+            string openLabel = "打开搜索页";
+            if (_profile != null && !string.IsNullOrEmpty(_profile.DriverUrl))
+            {
+                bool compatRef = !string.IsNullOrEmpty(_profile.DriverStatus) && _profile.DriverStatus.IndexOf("兼容", StringComparison.Ordinal) >= 0;
+                openLabel = compatRef ? "打开兼容说明" : "打开官方驱动";
+            }
             Reg("drvopen", openRect);
-            GlassUi.DrawGlassButton(g, openRect, _profile != null && !string.IsNullOrEmpty(_profile.DriverUrl) ? "打开官方驱动" : "打开搜索页", _fButton,
+            GlassUi.DrawGlassButton(g, openRect, openLabel, _fButton,
                 _hoverKey == "drvopen", _pressedKey == "drvopen", false, false, hasUrl);
             RectangleF lookupRect = new RectangleF(openRect.X - 8f - 108f, card.Y + 78f, 108f, 28f);
             Reg("drv", lookupRect);
@@ -822,7 +1095,7 @@ namespace PeripheralBattery
 
         private void DrawDescriptionCard(Graphics g)
         {
-            RectangleF card = new RectangleF(24f, 622f, W - 48f, _descHeight);
+            RectangleF card = new RectangleF(24f, _descTop, W - 48f, _descHeight);
             GlassUi.DrawGlassPanel(g, card, 18f, 164, 124, Color.White, true, 45, 6f);
             using (SolidBrush tb = new SolidBrush(Ink))
                 g.DrawString("设备说明", _fSmallB, tb, new PointF(card.X + 18f, card.Y + 9f));
@@ -833,11 +1106,38 @@ namespace PeripheralBattery
                 g.DrawString(desc, _fBody, sb, new RectangleF(card.X + 18f, card.Y + 26f, card.Width - 36f, Math.Max(40f, card.Height - 32f)), WrapEllipsis());
         }
 
+        /// <summary>正文可滚动时在右侧显示细滚动条，避免信息被截断后用户不知道还能往下看。</summary>
+        private void DrawScrollBar(Graphics g, RectangleF bodyClip)
+        {
+            if (_maxScroll <= 0.5f) return;
+            float trackW = 5f;
+            float trackX = W - 15f;
+            float trackTop = bodyClip.Top + 8f;
+            float trackH = Math.Max(40f, bodyClip.Height - 16f);
+            using (GraphicsPath tp = GlassUi.Round(new RectangleF(trackX, trackTop, trackW, trackH), trackW / 2f))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(34, 71, 85, 105)))
+                g.FillPath(tb, tp);
+            float viewH = Math.Max(1f, bodyClip.Height);
+            float contentH = Math.Max(viewH + 1f, viewH + _maxScroll);
+            float thumbH = Math.Max(34f, trackH * (viewH / contentH));
+            float ratio = _maxScroll > 0.01f ? _scrollOffset / _maxScroll : 0f;
+            ratio = Math.Max(0f, Math.Min(1f, ratio));
+            float thumbY = trackTop + (trackH - thumbH) * ratio;
+            using (GraphicsPath hp = GlassUi.Round(new RectangleF(trackX, thumbY, trackW, thumbH), trackW / 2f))
+            using (SolidBrush hb = new SolidBrush(Color.FromArgb(135, AccentDeep)))
+            using (Pen hpen = new Pen(Color.FromArgb(120, 255, 255, 255), 0.8f))
+            {
+                g.FillPath(hb, hp);
+                g.DrawPath(hpen, hp);
+            }
+        }
+
         private void DrawFooter(Graphics g)
         {
             bool hasEq = HasSettingsPage;
             bool eqEnabled = hasEq && SettingsConnected;
-            float searchW = hasEq ? 172f : 208f;
+            bool narrow = W < 650f;
+            float searchW = hasEq ? (narrow ? 154f : 172f) : (narrow ? 186f : 208f);
             RectangleF searchRect = new RectangleF(24f, _footerTop, searchW, 38f);
             Reg("search", searchRect);
             GlassUi.DrawGlassButton(g, searchRect, _searching ? "正在联网搜索…" : "联网搜索并更新资料", _fButton,
@@ -857,15 +1157,22 @@ namespace PeripheralBattery
 
             if (hasEq)
             {
-                RectangleF eqRect = new RectangleF(204f, _footerTop, 126f, 38f);
+                float eqW = narrow ? 112f : 126f;
+                RectangleF eqRect = new RectangleF(searchRect.Right + 8f, _footerTop, eqW, 38f);
                 Reg("eq", eqRect);
                 GlassUi.DrawGlassButton(g, eqRect, "设备设置", _fButton, _hoverKey == "eq" && eqEnabled, _pressedKey == "eq" && eqEnabled, false, false, eqEnabled);
                 // 状态文字单行省略，避免“正在联网搜索并提取参数…”换行挤压底栏按钮
-                DrawText(g, _status ?? "", _fSmall, statusColor, eqRect.Right + 8f, _footerTop, sourcesRect.X - 8f - (eqRect.Right + 8f), 38f, StringAlignment.Center, StringAlignment.Center, true);
+                float statusX = eqRect.Right + 8f;
+                float statusW = sourcesRect.X - 8f - statusX;
+                if (statusW > 8f)
+                    DrawText(g, _status ?? "", _fSmall, statusColor, statusX, _footerTop, statusW, 38f, StringAlignment.Center, StringAlignment.Center, true);
             }
             else
             {
-                DrawText(g, _status ?? "", _fSmall, statusColor, 240f, _footerTop, 310f, 38f, StringAlignment.Center, StringAlignment.Center, true);
+                float statusX = searchRect.Right + 12f;
+                float statusW = sourcesRect.X - 8f - statusX;
+                if (statusW > 8f)
+                    DrawText(g, _status ?? "", _fSmall, statusColor, statusX, _footerTop, statusW, 38f, StringAlignment.Center, StringAlignment.Center, true);
             }
         }
 

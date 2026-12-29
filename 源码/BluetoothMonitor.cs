@@ -141,9 +141,9 @@ namespace PeripheralBattery
                 {
                     if (Log != null) { try { Log("bluetooth monitor exception: " + ex.Message); } catch { } }
                 }
-                // v18.68.9：连接判定改用新鲜枚举（实测单次约 0.7ms，不再被共享缓存拖慢数秒），
-                // 轮询间隔缩短到 900ms；等待时允许 Poke()（WM_DEVICECHANGE）立即唤醒补查连接状态。
-                int idx = WaitHandle.WaitAny(new WaitHandle[] { _stopEvent, _wakeEvent }, 900);
+                // v18.68.9：连接判定改用新鲜枚举（实测单次约 0.7ms，不再被共享缓存拖慢数秒）。
+                // v18.69.0：轮询间隔由 900ms 缩短到 350ms（单次仍 <1ms），并保留 Poke() 在设备广播变化时立即补查。
+                int idx = WaitHandle.WaitAny(new WaitHandle[] { _stopEvent, _wakeEvent }, 350);
                 if (idx == 0) break;
             }
         }

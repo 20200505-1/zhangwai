@@ -27,8 +27,10 @@ namespace PeripheralBattery
         private const float CardH = 138f;
         private const float CardRadius = 30f;
 
-        private const int OpenMs = 560;
-        private const int CloseMs = 380;
+        // v18.69.0：弹出/缩回更快更利落（弹出 560→340ms，缩回 380→240ms），首帧即有明显可见度，不再像慢吞吞淡入
+        private const int OpenMs = 340;
+        private const int CloseMs = 240;
+        private const float PopStartScale = 0.46f;
         private const int DismissMs = 7000;
         private const int DismissReadingMs = 12000;
         // 无论是否有悬停、内容更新，弹窗最长展示时间（到点强制缩回，避免一直停留）
@@ -183,7 +185,7 @@ namespace PeripheralBattery
                 _shownParts[i] = i < _parts.Count ? _parts[i].Value : 0;
 
             _sw.Start();
-            _animTimer.Interval = 15;
+            _animTimer.Interval = 12;
             _animTimer.Tick += delegate { OnAnimTick(); };
         }
 
@@ -416,7 +418,7 @@ namespace PeripheralBattery
             _shownAtMs = _sw.Elapsed.TotalMilliseconds;
             _dismissTotalMs = _reading ? DismissReadingMs : DismissMs;
             _dismissLeftMs = _dismissTotalMs;
-            try { RenderFrameScaled(0.09, 0.09, _anchorCenter.X, _anchorCenter.Y, 0, _sw.Elapsed.TotalMilliseconds); } catch { }
+            try { RenderFrameScaled(PopStartScale, PopStartScale, _anchorCenter.X, _anchorCenter.Y, 0.5, _sw.Elapsed.TotalMilliseconds); } catch { }
             try { _animTimer.Start(); } catch { }
         }
 
@@ -555,22 +557,22 @@ namespace PeripheralBattery
 
         private void ComputeAnimState(double now, out double sx, out double sy, out double cx, out double cy, out double alpha)
         {
-            const double startScale = 0.09;
+            const double startScale = PopStartScale;
             if (_mode == Mode.Opening)
             {
                 if (_openStartMs < 0) _openStartMs = now;
                 double t = (now - _openStartMs) / OpenMs;
                 if (t < 0) t = 0;
                 if (t > 1) t = 1;
-                double ePos = EaseOutCubic(Math.Min(1.0, t * 1.06));
-                double eScale = EaseOutBack(t, 1.08);
+                double ePos = EaseOutCubic(Math.Min(1.0, t * 1.12));
+                double eScale = EaseOutBack(Math.Min(1.0, t * 1.02), 0.72);
                 double baseS = startScale + (1.0 - startScale) * eScale;
-                double wob = Math.Sin(Math.PI * Math.Min(1.0, t * 1.08)) * Math.Pow(1.0 - t, 0.75);
-                sx = baseS * (1.0 + 0.085 * wob);
-                sy = baseS * (1.0 - 0.050 * wob);
+                double wob = Math.Sin(Math.PI * Math.Min(1.0, t * 1.06)) * Math.Pow(1.0 - t, 0.75);
+                sx = baseS * (1.0 + 0.048 * wob);
+                sy = baseS * (1.0 - 0.030 * wob);
                 cx = _anchorCenter.X + (_targetCenter.X - _anchorCenter.X) * ePos;
                 cy = _anchorCenter.Y + (_targetCenter.Y - _anchorCenter.Y) * ePos;
-                alpha = Math.Min(1.0, t * 2.4);
+                alpha = Math.Min(1.0, 0.5 + t * 1.9);
                 return;
             }
             if (_mode == Mode.Closing)
@@ -579,10 +581,10 @@ namespace PeripheralBattery
                 if (t < 0) t = 0;
                 if (t > 1) t = 1;
                 double e = EaseInCubic(t);
-                double baseS = _closeFromScaleX + (startScale - _closeFromScaleX) * e;
-                double wob = Math.Sin(Math.PI * t) * (1.0 - t) * 0.55;
-                sx = baseS * (1.0 + 0.05 * wob);
-                sy = baseS * (1.0 - 0.03 * wob);
+                double baseS = _closeFromScaleX + (0.34 - _closeFromScaleX) * e;
+                double wob = Math.Sin(Math.PI * t) * (1.0 - t) * 0.35;
+                sx = baseS * (1.0 + 0.032 * wob);
+                sy = baseS * (1.0 - 0.020 * wob);
                 cx = _closeFromCenterX + (_anchorCenter.X - _closeFromCenterX) * e;
                 cy = _closeFromCenterY + (_anchorCenter.Y - _closeFromCenterY) * e;
                 alpha = 1.0 - t * t;

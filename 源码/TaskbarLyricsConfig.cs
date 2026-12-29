@@ -41,6 +41,8 @@ namespace PeripheralBattery
         public string BgMode = "glass";
         public string BgHex = "#FFFFFF";
         public int BgOpacity = 100;
+        // v18.68.10：内嵌媒体卡点击弹出的深色液态玻璃迷你播放器透明度（0-100）
+        public int PopupOpacity = 86;
         // v18.51：文字配色——auto=自动（按背景明暗/壁纸亮度），dark=深色字，light=白色字
         public string TextMode = "auto";
         // v18.53：灵动岛面板收起形态——taskbar=收起为停靠在任务栏内的胶囊（默认），ball=收成悬浮球
@@ -68,6 +70,8 @@ namespace PeripheralBattery
             BgHex = bhx.ToUpperInvariant();
             if (BgOpacity < 0) BgOpacity = 0;
             if (BgOpacity > 100) BgOpacity = 100;
+            if (PopupOpacity < 0) PopupOpacity = 0;
+            if (PopupOpacity > 100) PopupOpacity = 100;
             TextMode = NormalizeTextMode(TextMode);
             IslandCollapse = NormalizeIslandCollapse(IslandCollapse);
         }
@@ -500,7 +504,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + pathAndQuery);
                 req.Method = "GET";
-                req.UserAgent = "ZhangwaiHub/1.0.0";
+                req.UserAgent = "ZhangwaiHub/1.0.4";
                 req.Accept = "*/*";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -1308,7 +1312,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZhangwaiHub/1.0.0";
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZhangwaiHub/1.0.4";
                 req.Accept = "*/*";
                 if (!string.IsNullOrEmpty(referer)) req.Referer = referer;
                 req.Timeout = timeoutMs;

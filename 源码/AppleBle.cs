@@ -396,6 +396,7 @@ namespace PeripheralBattery
         {
             if (p == null) return;
             AppleProductSpec spec = AppleBleProtocol.MatchSpecByName(displayName);
+            bool pro2 = spec != null && (spec.Code == 0x1420 || spec.Code == 0x2420);
             if (spec != null)
             {
                 p.Verified = true;
@@ -413,9 +414,52 @@ namespace PeripheralBattery
                 if (string.IsNullOrEmpty(p.Description) || p.Description.IndexOf("Apple", StringComparison.Ordinal) < 0)
                     p.Description = "Apple AirPods / Beats 蓝牙音频设备：\n" + FamilyNote;
             }
+            // v18.68.11：AirPods Pro 2（Lightning / USB-C）补充 Apple 官方硬件规格，资料页不再只有适配说明
+            if (pro2)
+            {
+                bool usbC = spec.Code == 0x2420;
+                AddFact(p, "芯片", "Apple H2 耳机芯片 + Apple U1 超宽带芯片（充电盒内置）");
+                AddFact(p, "蓝牙版本", "蓝牙 5.3");
+                AddFact(p, "发声单元", "Apple 定制高振幅驱动单元 + 定制高动态范围放大器");
+                AddFact(p, "续航与充电", "单次最长 6 小时（空间音频 + 头部追踪 5.5 小时）/ 配合充电盒最长 30 小时；盒内充电 5 分钟约可聆听 1 小时");
+                AddFact(p, "单耳重量", "约 5.3 g（每只）");
+                AddFact(p, "防护等级", usbC ? "耳机与充电盒 IP54（防尘、抗汗、抗水）" : "耳机与充电盒 IPX4（抗汗、抗水）");
+                AddFact(p, "充电盒", usbC
+                    ? "MagSafe 充电盒（USB-C，内置扬声器、挂绳孔与 U1 芯片；支持 USB-C / MagSafe / Qi / Apple Watch 充电）"
+                    : "MagSafe 充电盒（Lightning 接口，内置扬声器、挂绳孔与 U1 芯片；支持 Lightning / MagSafe / Qi / Apple Watch 充电）");
+                AddFact(p, "聆听与降噪", usbC
+                    ? "主动降噪 · 自适应音频 · 对话感知 · 个性化音量 · 自适应通透模式 · 个性化空间音频（动态头部追踪）· 自适应均衡"
+                    : "主动降噪 · 自适应通透模式 · 个性化空间音频（动态头部追踪）· 自适应均衡");
+                AddFact(p, "操控", "力度感应器按压操作（播放/暂停、切歌、切换聆听模式）· 耳机柄触控上下轻扫调节音量");
+                p.Summary = usbC
+                    ? "蓝牙耳机 · AirPods Pro 2（USB-C）· 主动降噪 · IP54 · 单次 6 小时 / 综合 30 小时"
+                    : "蓝牙耳机 · AirPods Pro 2（Lightning）· 主动降噪 · IPX4 · 单次 6 小时 / 综合 30 小时";
+                p.Description = "Apple AirPods Pro（第二代，" + (usbC ? "USB-C 充电盒" : "Lightning 充电盒") + "，蓝牙型号代码 0x" + spec.Code.ToString("X4") + "）："
+                    + "Apple H2 耳机芯片与 Apple U1 芯片（充电盒），蓝牙 5.3，单耳约 5.3 g；"
+                    + (usbC ? "耳机与充电盒 IP54 防尘抗汗抗水；" : "耳机与充电盒 IPX4 抗汗抗水；")
+                    + "主动降噪、自适应通透模式、个性化空间音频与自适应均衡，单次聆听最长 6 小时、配合充电盒最长 30 小时（盒内充电 5 分钟约可聆听 1 小时）。\n" + FamilyNote;
+                AddSource(p, usbC ? "Apple 官方技术规格 · AirPods Pro 2 (USB-C)" : "Apple 官方技术规格 · AirPods Pro 2",
+                    usbC ? "https://support.apple.com/zh-cn/111834" : "https://support.apple.com/zh-cn/111851");
+            }
             AddFact(p, "驱动直连控制（降噪 / H2 功能）", "掌外自研 AirPods 直连引擎 zw-airpods-engine.exe（Rust，GUI 子系统无控制台，独立 apple-airpods 插件：识别到 AirPods 后按需下载安装到 plugins\\apple-airpods，不随基础包分发；只安装插件，不自动接管蓝牙）· 首次启用按需从 GitHub 官方发布页下载官方签名 usbip-win2 安装包（约 25 MB）到 D:\\Software\\USBip，安装后自动清理安装包与调试符号 · 按需临时把 USB 蓝牙适配器切到 WinUSB，经 usbip-win2 在本机 127.0.0.1 挂回 Windows 蓝牙栈 · 仅对这副 AirPods 拦截 L2CAP PSM 0x1001 的 Apple AAP 控制通道，其它蓝牙设备与 A2DP / HFP 音频原样透传 · 不安装常驻服务、不依赖 airpods-hci-service · Secure Boot 可保持开启（无需改 BIOS / 无需测试签名）· 接管前会明确提示并确认，停止或退出时自动还原原厂蓝牙驱动，3 次异常看门狗自动恢复");
             AddFact(p, "AAP 协议通道", "L2CAP PSM 0x1001（basic 模式，MTU 1024）· 引擎在 USB/IP 虚拟蓝牙栈中用私有本地 CID 0x7F01 注入 AAP 信令，对目标 AirPods 的 ACL 做 L2CAP 中间人，其余流量透传 · 掌外经命名管道 \\\\.\\pipe\\zw-airpods-v1 收发 JSON 与 AAP 帧；会话初始化 Handshake → Features 0x4D → Subscribe 0x0F + OwnsConnection 0x06");
             AddSource(p, "参考协议工程 AirPods Native for Windows · GitHub（MIT）", "https://github.com/Gumko/airpods-native-win");
+            if (pro2)
+            {
+                // 硬件规格前置，掌外适配/协议说明置后，资料页优先展示型号参数
+                List<string> order = new List<string>(new string[] {
+                    "型号代码", "发布年份", "芯片", "蓝牙版本", "发声单元", "续航与充电", "单耳重量", "防护等级", "充电盒", "聆听与降噪", "操控",
+                    "品牌", "设备类型", "适配驱动", "支持功能", "适配状态", "驱动直连控制（降噪 / H2 功能）", "AAP 协议通道"
+                });
+                List<DeviceFact> sorted = new List<DeviceFact>();
+                for (int o = 0; o < order.Count; o++)
+                    for (int i = 0; i < p.Facts.Count; i++)
+                        if (p.Facts[i] != null && !sorted.Contains(p.Facts[i]) && string.Equals(p.Facts[i].Label, order[o], StringComparison.OrdinalIgnoreCase))
+                            sorted.Add(p.Facts[i]);
+                for (int i = 0; i < p.Facts.Count; i++)
+                    if (p.Facts[i] != null && !sorted.Contains(p.Facts[i])) sorted.Add(p.Facts[i]);
+                p.Facts = sorted;
+            }
         }
 
         private static void AddFact(DeviceProfile p, string label, string value)

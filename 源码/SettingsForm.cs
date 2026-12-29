@@ -122,6 +122,7 @@ namespace PeripheralBattery
         // v18.51：任务栏歌词卡片背景与文字配色
         private RectangleF _lyricsBgGlass, _lyricsBgTrans, _lyricsBgCustom, _lyricsBgSwatch;
         private RectangleF _lyricsBgOpMinus, _lyricsBgOpPill, _lyricsBgOpPlus;
+        private RectangleF _lyricsPopOpMinus, _lyricsPopOpPill, _lyricsPopOpPlus;
         private RectangleF _lyricsTextAuto, _lyricsTextDark, _lyricsTextLight;
         private readonly List<RectangleF> _tbStateHits = new List<RectangleF>();
         private readonly List<RectangleF> _tbModeHits = new List<RectangleF>();
@@ -477,6 +478,10 @@ namespace PeripheralBattery
             _lyricsBgOpMinus = new RectangleF(lInnerX, lyy + 282f, 32f, 30f);
             _lyricsBgOpPill = new RectangleF(lInnerX + 36f, lyy + 282f, 128f, 30f);
             _lyricsBgOpPlus = new RectangleF(lInnerX + 132f, lyy + 282f, 32f, 30f);
+            // v18.68.10：点击任务栏内嵌媒体卡弹出的深色液态玻璃迷你播放器透明度
+            _lyricsPopOpMinus = new RectangleF(lyx + 474f, lyy + 282f, 32f, 30f);
+            _lyricsPopOpPill = new RectangleF(lyx + 510f, lyy + 282f, 124f, 30f);
+            _lyricsPopOpPlus = new RectangleF(lyx + 602f, lyy + 282f, 32f, 30f);
             _lyricsTextAuto = new RectangleF(lInnerX, lyy + 322f, 96f, 30f);
             _lyricsTextDark = new RectangleF(lInnerX + 104f, lyy + 322f, 86f, 30f);
             _lyricsTextLight = new RectangleF(lInnerX + 198f, lyy + 322f, 86f, 30f);
@@ -983,6 +988,9 @@ namespace PeripheralBattery
             if (_lyricsBgOpMinus.Contains(pt)) return "lybgop-";
             if (_lyricsBgOpPlus.Contains(pt)) return "lybgop+";
             if (_lyricsBgOpPill.Contains(pt)) return "lybgop0";
+            if (_lyricsPopOpMinus.Contains(pt)) return "lypopop-";
+            if (_lyricsPopOpPlus.Contains(pt)) return "lypopop+";
+            if (_lyricsPopOpPill.Contains(pt)) return "lypopop0";
             if (_lyricsTextAuto.Contains(pt)) return "lytxtauto";
             if (_lyricsTextDark.Contains(pt)) return "lytxtdark";
             if (_lyricsTextLight.Contains(pt)) return "lytxtlight";
@@ -1175,6 +1183,8 @@ namespace PeripheralBattery
             if (pressed == "lybgcustom") { PickLyricsBgColor(); return; }
             if (pressed == "lybgop-") { StepLyricsBgOpacity(-5); return; }
             if (pressed == "lybgop+") { StepLyricsBgOpacity(5); return; }
+            if (pressed == "lypopop-") { StepLyricsPopupOpacity(-5); return; }
+            if (pressed == "lypopop+") { StepLyricsPopupOpacity(5); return; }
             if (pressed == "lytxtauto") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "auto"; }); return; }
             if (pressed == "lytxtdark") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "dark"; }); return; }
             if (pressed == "lytxtlight") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "light"; }); return; }
@@ -1606,6 +1616,18 @@ namespace PeripheralBattery
             ApplyLyricsChange(delegate (TaskbarLyricsConfig c) { c.BgOpacity = target; });
         }
 
+        private void StepLyricsPopupOpacity(int delta)
+        {
+            TaskbarLyricsConfig cfg = _state.Config.TaskbarLyrics ?? new TaskbarLyricsConfig();
+            cfg.EnsureDefaults();
+            if (delta == 0) return;
+            int target = cfg.PopupOpacity + delta;
+            if (target < 0) target = 0;
+            if (target > 100) target = 100;
+            if (target == cfg.PopupOpacity) return;
+            ApplyLyricsChange(delegate (TaskbarLyricsConfig c) { c.PopupOpacity = target; });
+        }
+
         private void StepTaskbarOpacity(int delta)
         {
             if (!EnsureTaskbarConfig().Enabled) return;
@@ -1696,10 +1718,12 @@ namespace PeripheralBattery
                         _updatingIndex = false;
                         Invalidate();
                         _state.RaiseChanged();
+                        string compatExtra = "\n\n兼容目录：BatteryHub / HeadsetControl 共 " + CompatSupportCatalog.Shared.Count
+                            + " 条 · 品牌官方入口 " + BrandAccessCatalog.Count + " 个（随包内置，不自动安装第三方程序）。";
                         if (ok)
-                            MessageBox.Show(this, msg + "\n\n缓存位置：" + AppPaths.ModelIndexCachePath, "在线型号库", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            MessageBox.Show(this, msg + compatExtra + "\n\n缓存位置：" + AppPaths.ModelIndexCachePath, "在线型号库与兼容目录", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         else
-                            MessageBox.Show(this, msg + "\n\n当前继续使用本地缓存的型号库。", "在线型号库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            MessageBox.Show(this, msg + compatExtra + "\n\n当前继续使用本地缓存的型号库。", "在线型号库与兼容目录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }));
                 }
                 catch { }
@@ -2352,7 +2376,7 @@ namespace PeripheralBattery
             RectangleF card = _cardPlugins;
             if (card.Height <= 0f) return;
             GlassUi.DrawGlassPanel(g, card, 20f, 190, 146, Color.White, true, 58, 7f);
-            DrawCardHeader(g, card, "插件市场", "小度音箱需手动安装后才会发现局域网设备；已安装插件可启动或删除", false);
+            DrawCardHeader(g, card, "插件市场", "西伯利亚按型号匹配驱动；小度需手动安装；已安装插件可启动或删除", false);
 
             using (SolidBrush sb = new SolidBrush(Muted))
                 g.DrawString(PluginSummaryText(), _fHint, sb, new PointF(card.X + 22f, card.Y + 42f));
@@ -2825,20 +2849,22 @@ namespace PeripheralBattery
 
         private void DrawTitleBar(Graphics g)
         {
-            RectangleF iconRect = new RectangleF(24f, 15f, 42f, 42f);
-            using (GraphicsPath ip = GlassUi.Round(iconRect, 14f))
+            // 图标距上、下、左边界相等（均为 13px，标题栏高 70px），并比旧版更靠左、更紧凑
+            RectangleF iconRect = new RectangleF(13f, 13f, 44f, 44f);
+            using (GraphicsPath ip = GlassUi.Round(iconRect, 14.5f))
             using (LinearGradientBrush ib = new LinearGradientBrush(iconRect,
                 Color.FromArgb(245, GlassUi.Current.Primary), Color.FromArgb(240, GlassUi.Current.PrimarySecond), 60f))
                 g.FillPath(ib, ip);
-            using (GraphicsPath ip = GlassUi.Round(new RectangleF(iconRect.X + 0.6f, iconRect.Y + 0.6f, iconRect.Width - 1.2f, iconRect.Height - 1.2f), 13.4f))
+            using (GraphicsPath ip = GlassUi.Round(new RectangleF(iconRect.X + 0.6f, iconRect.Y + 0.6f, iconRect.Width - 1.2f, iconRect.Height - 1.2f), 13.9f))
             using (Pen hp = new Pen(Color.FromArgb(140, 255, 255, 255), 1.1f))
                 g.DrawPath(hp, ip);
-            IconPainter.DrawGear(g, new RectangleF(iconRect.X + 10f, iconRect.Y + 10f, 22f, 22f), Color.White, 1.7f);
+            IconPainter.DrawGear(g, new RectangleF(iconRect.X + 10f, iconRect.Y + 10f, 24f, 24f), Color.White, 1.8f);
 
+            float titleX = iconRect.Right + 13f;
             using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString("设置", _fTitle, tb, new PointF(78f, 11f));
+                g.DrawString("设置", _fTitle, tb, new PointF(titleX, 11f));
             using (SolidBrush sb = new SolidBrush(Muted))
-                g.DrawString("掌外 ZhangwaiHub · 常规偏好 / 任务栏提醒 / 歌词 / 外观 / 清理 / 插件市场 / 驱动与数据 / 关于", _fSub, sb, new PointF(79f, 39f));
+                g.DrawString("掌外 ZhangwaiHub · 常规偏好 / 任务栏提醒 / 歌词 / 外观 / 清理 / 插件市场 / 驱动与数据 / 关于", _fSub, sb, new PointF(titleX + 1f, 39f));
 
             float ch = HoverT("close");
             if (_pressedKey == "close") ch = Math.Max(ch, 0.85f);
@@ -3037,6 +3063,7 @@ namespace PeripheralBattery
             if (!c.ShowTaskbarMedia) c.ShowTaskbarMedia = true;
             _state.SaveConfig();
             _state.RaiseChanged();
+            MarkContentDirty();
             Invalidate();
         }
 
@@ -3175,11 +3202,28 @@ namespace PeripheralBattery
                 hf.LineAlignment = StringAlignment.Center;
                 hf.FormatFlags = StringFormatFlags.NoWrap;
                 hf.Trimming = StringTrimming.EllipsisCharacter;
-                string opInfo = bgMode == "transparent"
-                    ? "当前「透明」为全透明；切回「液态玻璃」或「自定义…」可继续调整"
-                    : "0% 全透明 · 100% 不透明，步进 5%；液态玻璃与自定义背景均可调";
+                string opInfo = bgMode == "transparent" ? "全透明" : "0–100%";
                 using (SolidBrush hb = new SolidBrush(Muted))
-                    g.DrawString(opInfo, _fHint, hb, new RectangleF(_lyricsBgOpPlus.Right + 12f, card.Y + 282f, card.Right - 24f - (_lyricsBgOpPlus.Right + 12f), 30f), hf);
+                    g.DrawString(opInfo, _fHint, hb, new RectangleF(_lyricsBgOpPlus.Right + 10f, card.Y + 282f, 78f, 30f), hf);
+            }
+
+            // v18.68.10：点击内嵌媒体卡弹出的深色液态玻璃迷你播放器透明度
+            DrawSettingLabel(g, "弹窗不透明度", card.X + 372f, card.Y + 282f, 100f, 30f);
+            int popOp = Math.Max(0, Math.Min(100, cfg.PopupOpacity));
+            bool popEnabled = on;
+            GlassUi.DrawGlassPanel(g, _lyricsPopOpPill, 15f, popEnabled ? 118 : 72, popEnabled ? 80 : 48, Color.White, false, 0, 0f);
+            DrawStepperSymbol(g, _lyricsPopOpMinus, false, popEnabled ? HoverT("lypopop-") : 0f);
+            DrawStepperSymbol(g, _lyricsPopOpPlus, true, popEnabled ? HoverT("lypopop+") : 0f);
+            using (StringFormat cfp = CenterFormat(true))
+            using (SolidBrush vp = new SolidBrush(popEnabled ? AccentDeep : Muted))
+                g.DrawString(popOp + "%", _fThVal, vp, new RectangleF(_lyricsPopOpPill.X + 34f, _lyricsPopOpPill.Y, _lyricsPopOpPill.Width - 68f, _lyricsPopOpPill.Height), cfp);
+            using (StringFormat hfp = new StringFormat())
+            {
+                hfp.LineAlignment = StringAlignment.Center;
+                hfp.FormatFlags = StringFormatFlags.NoWrap;
+                hfp.Trimming = StringTrimming.EllipsisCharacter;
+                using (SolidBrush hb = new SolidBrush(Muted))
+                    g.DrawString("深色液态玻璃", _fHint, hb, new RectangleF(_lyricsPopOpPill.Right + 10f, card.Y + 282f, card.Right - 24f - (_lyricsPopOpPill.Right + 10f), 30f), hfp);
             }
 
             // 文字配色：自动 / 深色字 / 白色字
@@ -3570,7 +3614,7 @@ namespace PeripheralBattery
             }
 
             string hub = "内置驱动：前行者 / EWEADN、华为（CD26 SE / 星跃 GT）、Compx；蓝牙设备同步 Windows 电池。\r\n"
-                + "兼容引擎 v1.1.0-zh.1：罗技、雷蛇、ROG、雷柏、ATK/VXE、迈从、Keychron、AirPods 等。";
+                + "兼容参考：BatteryHub / HeadsetControl 4.3（耳机电量/部分控制）+ 品牌官方入口（罗技、雷蛇、ROG、VGN/VXE、迈从、狼蛛、前行者、黑爵、达尔优、雷柏、Wooting、Keychron 等）。";
             using (SolidBrush hb = new SolidBrush(Color.FromArgb(255, 30, 41, 59)))
             using (StringFormat hsf = new StringFormat())
             {

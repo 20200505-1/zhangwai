@@ -1281,7 +1281,7 @@ namespace PeripheralBattery
                 {
                     try { if (File.Exists(part)) File.Delete(part); } catch { }
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(src);
-                    req.UserAgent = "ZhangwaiHub/1.0.0";
+                    req.UserAgent = "ZhangwaiHub/1.0.4";
                     req.Timeout = 20000;
                     req.ReadWriteTimeout = 30000;
                     req.AllowAutoRedirect = true;

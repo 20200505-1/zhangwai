@@ -1,0 +1,19 @@
+{
+  "id": "xiberia-brand",
+  "name": "西伯利亚 XIBERIA 控制插件",
+  "version": "1.0.3",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "西伯利亚 XIBERIA 全品牌音频插件：识别所有西伯利亚 USB 音频设备（含 36F9 自有厂商号、10D6:4801 的 2.4G 接收器与改名设备），按型号匹配官方驱动；标准版免驱不误装 X HUB，2.4G 接收器电量未回报时如实提示、不猜测，X HUB 型号后台自动下载官方安装包；统一控制播放音量/静音、麦克风增益/静音、默认播放与录音设备。插件本体仅十几 KB，不内置官方安装包。",
+  "devices": [
+    "xiberia.headset",
+    "xiberia.speaker"
+  ],
+  "keywords": [
+    "xiberia",
+    "西伯利亚",
+    "k03s",
+    "k06s"
+  ],
+  "assembly": "XiberiaPlugin.dll",
+  "entryType": "PeripheralBattery.XiberiaPluginEntry"
+}

@@ -13,6 +13,10 @@ namespace PeripheralBattery
         public string Name;
         public string Url;
         public string Features;
+        // 品牌官方入口（官网 / 官方 HUB / 支持页），与网页驱动、同类软件兼容参考区分
+        public bool Portal;
+        // 同类软件兼容参考（BatteryHub / HeadsetControl 支持列表）
+        public bool Compat;
     }
 
     public sealed class OnlineLookupResult
@@ -20,12 +24,31 @@ namespace PeripheralBattery
         public string VidPid = "";
         public List<OnlineDriverEntry> Exact = new List<OnlineDriverEntry>();
         public List<OnlineDriverEntry> SameId = new List<OnlineDriverEntry>();
+        public List<OnlineDriverEntry> Portals = new List<OnlineDriverEntry>();
+        public List<OnlineDriverEntry> Compat = new List<OnlineDriverEntry>();
 
-        public bool HasAny { get { return Exact.Count > 0 || SameId.Count > 0; } }
-
-        public List<OnlineDriverEntry> Preferred
+        public List<OnlineDriverEntry> WebPreferred
         {
             get { return Exact.Count > 0 ? Exact : SameId; }
+        }
+
+        public bool HasAny
+        {
+            get { return Exact.Count > 0 || SameId.Count > 0 || Portals.Count > 0 || Compat.Count > 0; }
+        }
+
+        /// <summary>卡片点击后统一展示的候选入口：网页驱动 > 品牌官方入口 > 同类软件兼容参考。</summary>
+        public List<OnlineDriverEntry> Preferred
+        {
+            get
+            {
+                List<OnlineDriverEntry> list = new List<OnlineDriverEntry>();
+                List<OnlineDriverEntry> web = WebPreferred;
+                for (int i = 0; i < web.Count; i++) list.Add(web[i]);
+                for (int i = 0; i < Portals.Count; i++) list.Add(Portals[i]);
+                for (int i = 0; i < Compat.Count; i++) list.Add(Compat[i]);
+                return list;
+            }
         }
 
         public string BadgeText
@@ -33,7 +56,10 @@ namespace PeripheralBattery
             get
             {
                 if (Exact.Count > 0) return "网页驱动 \u2197";
+                if (Portals.Count > 0)
+                    return Portals.Count > 1 ? ("官方入口 \u00B7 " + Portals.Count + " 个 \u2197") : "官方入口 \u2197";
                 if (SameId.Count > 0) return "网页驱动 \u00B7 " + SameId.Count + " 款 \u2197";
+                if (Compat.Count > 0) return "兼容支持 \u2197";
                 return "";
             }
         }
@@ -44,9 +70,9 @@ namespace PeripheralBattery
             {
                 if (!HasAny) return "";
                 StringBuilder sb = new StringBuilder();
-                sb.Append(Exact.Count).Append('/').Append(SameId.Count).Append(':');
+                sb.Append(Exact.Count).Append('/').Append(SameId.Count).Append('/').Append(Portals.Count).Append('/').Append(Compat.Count).Append(':');
                 List<OnlineDriverEntry> list = Preferred;
-                int n = Math.Min(list.Count, 4);
+                int n = Math.Min(list.Count, 5);
                 for (int i = 0; i < n; i++) sb.Append(list[i].Url).Append(',');
                 return sb.ToString();
             }
@@ -73,6 +99,7 @@ namespace PeripheralBattery
         private List<OnlineDriverEntry> _all = new List<OnlineDriverEntry>();
         private DateTime _cacheTimeUtc = DateTime.MinValue;
         private string _loadedFrom = "";
+        private readonly Dictionary<string, OnlineLookupResult> _lookupCache = new Dictionary<string, OnlineLookupResult>(StringComparer.OrdinalIgnoreCase);
 
         public int EntryCount { get { lock (_sync) return _all.Count; } }
         public int IdCount { get { lock (_sync) return _byId.Count; } }
@@ -86,6 +113,13 @@ namespace PeripheralBattery
             Match m = Regex.Match(text, "([0-9A-Fa-f]{4})\\s*:\\s*([0-9A-Fa-f]{4})");
             if (!m.Success) return "";
             return (m.Groups[1].Value + ":" + m.Groups[2].Value).ToUpperInvariant();
+        }
+
+        /// <summary>是否为标准 USB/HID 的 4:4 硬件 ID（蓝牙地址、名称等不算）。</summary>
+        public static bool IsConcreteVidPid(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return Regex.IsMatch(text.Trim(), "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$");
         }
 
         public void Load()
@@ -177,6 +211,7 @@ namespace PeripheralBattery
                     {
                         _byId = newById;
                         _all = newAll;
+                        _lookupCache.Clear();
                         _cacheTimeUtc = DateTime.UtcNow;
                         _loadedFrom = "在线缓存";
                         _loaded = true;
@@ -314,31 +349,91 @@ namespace PeripheralBattery
 
         public OnlineLookupResult Lookup(string vidPid, string deviceName)
         {
-            OnlineLookupResult res = new OnlineLookupResult();
-            res.VidPid = (vidPid ?? "").Trim().ToUpperInvariant();
-            if (res.VidPid.Length == 0) return res;
-            Dictionary<string, List<OnlineDriverEntry>> byId;
-            List<OnlineDriverEntry> all;
+            return Lookup(vidPid, deviceName, DeviceKind.Other);
+        }
+
+        /// <summary>
+        /// 统一出口查询：
+        /// 1) 键鼠（及未知外接设备）匹配 CROCIRIS 官方网页驱动 / Let Me Drive 网页驱动索引；
+        /// 2) 所有带具体 VID:PID 或明确品牌名的设备匹配品牌官方 HUB / 支持页；
+        /// 3) 用 BatteryHub 硬件 ID 与 HeadsetControl 型号列表给出同类软件兼容参考。
+        /// 结果带短缓存，避免主界面高频刷新时重复分词匹配。
+        /// </summary>
+        public OnlineLookupResult Lookup(string vidPid, string deviceName, DeviceKind kind)
+        {
+            string id = ExtractVidPid(vidPid ?? "");
+            string normalizedName = (deviceName ?? "").Trim();
+            string cacheKey = id + "|" + normalizedName.ToLowerInvariant() + "|" + ((int)kind).ToString();
             lock (_sync)
             {
-                byId = _byId;
-                all = _all;
+                OnlineLookupResult cached;
+                if (_lookupCache.TryGetValue(cacheKey, out cached)) return cached;
             }
-            List<OnlineDriverEntry> sameId;
-            if (res.VidPid.Length > 0 && byId.TryGetValue(res.VidPid, out sameId))
-                res.SameId = sameId;
-            if (!string.IsNullOrEmpty(deviceName))
+            OnlineLookupResult res = new OnlineLookupResult();
+            res.VidPid = id.Length == 9 ? id : (vidPid ?? "").Trim().ToUpperInvariant();
+            bool allowWeb = kind == DeviceKind.Keyboard || kind == DeviceKind.Mouse || kind == DeviceKind.Other;
+            if (allowWeb)
             {
-                List<OnlineDriverEntry> pool = res.SameId.Count > 0 ? res.SameId : all;
-                res.Exact = FindNameMatches(deviceName, pool);
-                // 如果同 VID:PID 里没有名称匹配（例如某些 2.4G 接收器共用通用 VID:PID），
-                // 再按型号名称到全量索引里找一次（如 前行者 X87 -> EWEADN X87 网页驱动）。
-                if (res.Exact.Count == 0 && res.SameId.Count > 0)
-                    res.Exact = FindNameMatches(deviceName, all);
+                // v1.0.4：CROCIRIS HUB 官方键鼠网页驱动优先于第三方 Let Me Drive 索引；
+                // 官方支持 VID:PID 时直接给官方入口，不再混入其它网页驱动候选。
+                List<OnlineDriverEntry> official = CrocirisDevices.Lookup(res.VidPid, deviceName);
+                if (official.Count > 0)
+                {
+                    res.Exact = official;
+                    res.SameId = new List<OnlineDriverEntry>(official);
+                }
+                else if (id.Length == 9 || IsConcreteVidPid(res.VidPid))
+                {
+                    Dictionary<string, List<OnlineDriverEntry>> byId;
+                    List<OnlineDriverEntry> all;
+                    lock (_sync)
+                    {
+                        byId = _byId;
+                        all = _all;
+                    }
+                    List<OnlineDriverEntry> sameId;
+                    if (id.Length == 9 && byId.TryGetValue(id, out sameId))
+                        res.SameId = sameId;
+                    if (!string.IsNullOrEmpty(deviceName))
+                    {
+                        List<OnlineDriverEntry> pool = res.SameId.Count > 0 ? res.SameId : all;
+                        res.Exact = FindNameMatches(deviceName, pool);
+                        // 如果同 VID:PID 里没有名称匹配（例如某些 2.4G 接收器共用通用 VID:PID），
+                        // 再按型号名称到全量索引里找一次（如 前行者 X87 -> EWEADN X87 网页驱动）。
+                        if (res.Exact.Count == 0 && res.SameId.Count > 0)
+                            res.Exact = FindNameMatches(deviceName, all);
+                    }
+                }
             }
-            else if (res.SameId.Count == 0)
+
+            // 品牌官方入口（键鼠 / 耳机 / 游戏外设等）：不限制种类，按品牌名匹配
+            HashSet<string> seenUrl = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(normalizedName))
             {
-                res.Exact = new List<OnlineDriverEntry>();
+                List<OnlineDriverEntry> portals = BrandAccessCatalog.Lookup(normalizedName);
+                for (int i = 0; i < portals.Count; i++)
+                {
+                    if (!seenUrl.Add(portals[i].Url)) continue;
+                    res.Portals.Add(portals[i]);
+                }
+            }
+            // 同类软件兼容参考（BatteryHub / HeadsetControl）
+            try
+            {
+                CompatLookupResult compat = CompatSupportCatalog.Shared.Lookup(id, normalizedName, kind);
+                List<OnlineDriverEntry> compatEntries = CompatSupportCatalog.Shared.ToOnlineEntries(compat);
+                for (int i = 0; i < compatEntries.Count; i++)
+                {
+                    if (!seenUrl.Add(compatEntries[i].Url)) continue;
+                    res.Compat.Add(compatEntries[i]);
+                }
+            }
+            catch { }
+
+            lock (_sync)
+            {
+                if (_lookupCache.Count > 512) _lookupCache.Clear();
+                _lookupCache[cacheKey] = res;
             }
             return res;
         }

@@ -72,12 +72,15 @@ namespace PeripheralBattery
         public const string JblPortablePluginId = "jbl-portable";
         public const string LegacyJblPluginId = "jbl-flip6";
         public const string XiaoduBrandPluginId = "xiaodu-brand";
+        public const string XiberiaBrandPluginId = "xiberia-brand";
 
         /// <summary>v18.68.2：未安装插件的引导提示（插件市场行内与托盘提示共用）。</summary>
         public static string InstallHintForPlugin(string id)
         {
             if (string.Equals((id ?? "").Trim(), XiaoduBrandPluginId, StringComparison.OrdinalIgnoreCase))
                 return "未安装：家里有小度音箱？点右侧「安装」即可自动发现局域网设备（无需蓝牙）";
+            if (string.Equals((id ?? "").Trim(), XiberiaBrandPluginId, StringComparison.OrdinalIgnoreCase))
+                return "未安装：连接西伯利亚 XIBERIA 设备后点「安装」，即可按型号匹配官方驱动并控制音量 / 麦克风";
             return "";
         }
 
@@ -341,6 +344,7 @@ namespace PeripheralBattery
             if (id == AppleAirPodsPluginId) return new string[] { "airpods" };
             if (id == JblPortablePluginId || id == LegacyJblPluginId) return new string[] { "jbl" };
             if (id == "xiaodu-brand") return new string[] { "xiaodu", "小度" };
+            if (id == XiberiaBrandPluginId) return new string[] { "xiberia", "西伯利亚" };
             return null;
         }
 
@@ -376,6 +380,14 @@ namespace PeripheralBattery
             {
                 string matched = Shared.MatchPluginByManifest(d);
                 if (!string.IsNullOrEmpty(matched)) return matched;
+            }
+            catch { }
+            // v1.0.1：设备被改名或系统只报告硬件 ID 时，名称关键词匹配不到；
+            // 西伯利亚自有 36F9 厂商号 / 10D6:4801 的耳机或音响仍应自动安装品牌音频插件。
+            try
+            {
+                if ((d.Kind == DeviceKind.Headset || d.Kind == DeviceKind.Speaker)
+                    && XiberiaDevices.Identify(d.Name, d.VidPid) != null) return XiberiaBrandPluginId;
             }
             catch { }
             // 仓库索引暂不可用时的内置兜底
@@ -682,7 +694,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.0";
+            req.UserAgent = "ZhangwaiHub/1.0.4";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -696,7 +708,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.0";
+            req.UserAgent = "ZhangwaiHub/1.0.4";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
