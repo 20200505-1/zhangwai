@@ -246,8 +246,22 @@ namespace PeripheralBattery
                 string candidate = body.ToString();
                 string encoded = Uri.EscapeDataString(candidate);
                 int budget = MaxIssueUrlBodyEncoded;
-                if (encoded.Length <= budget || take <= 8) return candidate;
-                take = Math.Max(8, take - 8);
+                if (encoded.Length <= budget) return candidate;
+                if (take > 6)
+                {
+                    take = Math.Max(6, take - 8);
+                    continue;
+                }
+                // 极端长描述 / 超长日志行：按 URL 编码长度硬截断正文，保证 Issue 预填链接可被浏览器与 GitHub 正常接收
+                string suffix = "\n\n> 正文较长已截断，完整脱敏反馈内容已复制到剪贴板，可粘贴补充。";
+                int lo = 0, hi = candidate.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi + 1) / 2;
+                    string test = candidate.Substring(0, mid) + suffix;
+                    if (Uri.EscapeDataString(test).Length <= budget) lo = mid; else hi = mid - 1;
+                }
+                return candidate.Substring(0, lo) + suffix;
             }
         }
 
