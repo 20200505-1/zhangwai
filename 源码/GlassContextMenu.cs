@@ -346,8 +346,24 @@ namespace PeripheralBattery
             if (p == "lsim") { cfg.SimulateChar = !cfg.SimulateChar; ApplyLyricsChange(); return; }
             if (p == "llock")
             {
+                bool wasFloating = string.Equals(TaskbarLyricsConfig.NormalizeMode(cfg.Mode), "floating", StringComparison.OrdinalIgnoreCase);
                 cfg.Locked = !cfg.Locked;
-                if (cfg.Locked) cfg.Mode = "floating";
+                if (cfg.Locked)
+                {
+                    cfg.Mode = "floating";
+                    // 从其它模式直接开启穿透锁定时使用默认悬浮位置（歌词条停靠任务栏内），不再挪到桌面中央
+                    if (!wasFloating)
+                    {
+                        cfg.FloatX = -1;
+                        cfg.FloatY = -1;
+                        if (TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle) == "panel")
+                        {
+                            cfg.IslandCollapse = "taskbar";
+                            cfg.IslandTaskbarX = -1;
+                            cfg.IslandTaskbarY = -1;
+                        }
+                    }
+                }
                 ApplyLyricsChange();
                 ResizeKeepingBottom();
                 return;
@@ -358,7 +374,7 @@ namespace PeripheralBattery
                 {
                     TaskbarMediaSnapshot sn = TaskbarMediaMonitor.Snapshot;
                     if (sn != null && sn.HasSession && !string.IsNullOrEmpty(sn.Title))
-                        TaskbarLyricsLibrary.Request(sn.Title, sn.Artist, sn.DurationMs, cfg.LocalDir, true);
+                        TaskbarLyricsLibrary.Request(sn.Title, sn.Artist, sn.DurationMs, cfg.LocalDir, true, TaskbarMediaMonitor.PlatformKey(sn.AppId ?? ""));
                 }
                 catch { }
                 try { Hide(); } catch { }

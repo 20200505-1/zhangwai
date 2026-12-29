@@ -3196,6 +3196,17 @@ namespace PeripheralBattery
             }
             catch { }
 
+            // 前行者 X87 2.4G 接收器是一拖二的复合 USB 设备：0C45:FEFE 是厂商控制接口（由内置 EWEADN 驱动建卡），
+            // 0C45:8006 是同一接收器的 HID 键盘/鼠标接口。两者同时在线时把后者视为同一设备的伴随接口，
+            // 避免主界面重复出现一张“USB 键盘”卡。
+            HashSet<string> presentVidPids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < list.Count; i++)
+            {
+                ExternalDeviceInfo pi = list[i];
+                if (pi != null && !string.IsNullOrEmpty(pi.VidPid)) presentVidPids.Add(pi.VidPid);
+            }
+            bool eweadnReceiverPresent = presentVidPids.Contains("0C45:FEFE");
+
             bool changed = false;
             List<ExternalDeviceInfo> newInfos = new List<ExternalDeviceInfo>();
             List<string> removedLog = new List<string>();
@@ -3206,14 +3217,14 @@ namespace PeripheralBattery
                 {
                     ExternalDeviceInfo info = list[i];
                     if (info == null || string.IsNullOrEmpty(info.Key) || string.IsNullOrEmpty(info.VidPid)) continue;
-                    present.Add(info.Key);
-                    if (_removedKeys.Contains(info.Key)) continue; // 用户手动移除的设备：拔出重插后再提示
+                    if (_removedKeys.Contains(info.Key)) { present.Add(info.Key); continue; } // 用户手动移除的设备：拔出重插后再提示
                     // 已由 USB 音频监听 / 固定 2.4G 键鼠种子 / 其他卡片或插件管理的设备，不重复建卡
                     if (audioVidPids.Contains(info.VidPid)) continue;
                     if (string.Equals(info.VidPid, "0C45:FEFE", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(info.VidPid, "12D1:10D1", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(info.VidPid, "12D1:10DD", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(info.VidPid, "3554:FA09", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (eweadnReceiverPresent && string.Equals(info.VidPid, "0C45:8006", StringComparison.OrdinalIgnoreCase)) continue;
                     bool covered = false;
                     foreach (KeyValuePair<string, DeviceState> kv in _map)
                     {
@@ -3222,6 +3233,7 @@ namespace PeripheralBattery
                         { covered = true; break; }
                     }
                     if (covered) continue;
+                    present.Add(info.Key);
 
                     DeviceState d;
                     if (!_map.TryGetValue(info.Key, out d))

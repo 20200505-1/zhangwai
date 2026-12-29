@@ -66,8 +66,14 @@ namespace PeripheralBattery
         private Font _fCardTitle, _fCardLyric, _fCardAux;
         // 任务栏内嵌卡专用 GDI 字体（TrueType 提示 + ClearType 子像素采样，轮廓比 GDI+ 灰度抗锯齿更锐利）
         private Font _gdiCardTitle, _gdiCardLyric, _gdiCardAux;
+        // 悬浮歌词条（任务栏内默认形态）专用 GDI 提示字体
+        private Font _gdiBarLyric, _gdiBarAux, _gdiClock, _gdiSmall;
+        // v18.71：灵动岛展开面板专用 GDI 提示字体（与内嵌卡/歌词条/胶囊同一套 Hinted 蒙版渲染，不再用发虚的 GDI+ 灰度抗锯齿）
+        private Font _gdiIslandTitle, _gdiIslandArtist, _gdiIslandTime, _gdiIslandLyric, _gdiIslandLine, _gdiIslandPillSub, _gdiIslandAux;
+        private const float BarW = 368f, BarH = 44f;
         private readonly Dictionary<string, Bitmap> _gdiTextMaskCache = new Dictionary<string, Bitmap>();
         private readonly Dictionary<string, Bitmap> _gdiTextColorCache = new Dictionary<string, Bitmap>();
+        private readonly Dictionary<Font, int> _gdiFontWeights = new Dictionary<Font, int>();
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct GdiLogFont
         {
@@ -124,6 +130,9 @@ namespace PeripheralBattery
         private float _islandShadowBoost = 1f;
         private static double _wallpaperLum = -1;
         private static int _wallpaperLumTick;
+        private double _barLum = -1;
+        private int _barLumTick;
+        private Rectangle _barLumRect = Rectangle.Empty;
 
         private string _mode = "";
         private string _floatStyle = "";
@@ -133,6 +142,9 @@ namespace PeripheralBattery
         private string _lastRawFloatStyle = "";
         private string _lastEffectiveMode = "";
         private bool _clickThrough;
+        // 鼠标穿透（锁定）状态下按住 Alt 临时接管鼠标以便拖动歌词；松开/拖完自动恢复穿透
+        private bool _tempMoveUnlock;
+        private bool _altMoveSuppressed;
         private bool _appBarRegistered;
         private string _appBarKey = "";
         private Rectangle _appBarRect;
@@ -155,6 +167,10 @@ namespace PeripheralBattery
         private Point _downPoint;
         private Point _downCursor;
         private int _startX, _startY;
+        // v18.70：灵动岛自由拖动锚点——按下时记录收起胶囊（或悬浮球）的起始屏幕位置，拖动全程用「锚点 + 光标相对按下时的总位移」，
+        // 不能每帧用已移动后的位置再叠加总位移，否则位移会逐帧累加把面板甩飞。
+        private int _dragIslandAnchorX, _dragIslandAnchorY;
+        private bool _dragIslandAnchorValid;
 
         private bool _seekDrag;
         private RectangleF _seekRect = RectangleF.Empty;
@@ -260,6 +276,17 @@ namespace PeripheralBattery
             _gdiCardTitle = CreateGdiFont(14.8f * s, 600);
             _gdiCardLyric = CreateGdiFont(14.8f * s, 600);
             _gdiCardAux = CreateGdiFont(12.4f * s, 500);
+            _gdiBarLyric = CreateGdiFont(17.0f * s, 600);
+            _gdiBarAux = CreateGdiFont(12.0f * s, 500);
+            _gdiClock = CreateGdiFont(18.0f * s, 600);
+            _gdiSmall = CreateGdiFont(10.8f * s, 500);
+            _gdiIslandTitle = CreateGdiFont(18.0f * s, 600);
+            _gdiIslandArtist = CreateGdiFont(13.2f * s, 500);
+            _gdiIslandTime = CreateGdiFont(11.8f * s, 500);
+            _gdiIslandLyric = CreateGdiFont(21.5f * s, 600);
+            _gdiIslandLine = CreateGdiFont(14.8f * s, 500);
+            _gdiIslandPillSub = CreateGdiFont(12.4f * s, 600);
+            _gdiIslandAux = CreateGdiFont(11.8f * s, 500);
         }
 
         /// <summary>按精确像素高度 + 字重创建 GDI 字体（lfQuality=5 ClearType），用于渲染提示后的字形蒙版。</summary>
@@ -271,7 +298,32 @@ namespace PeripheralBattery
             lf.lfCharSet = 1;
             lf.lfQuality = 5; // CLEARTYPE_QUALITY
             lf.lfFaceName = _fontFamily;
-            try { return Font.FromLogFont(lf); } catch { return new Font(_fontFamily, px, weight >= 600 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
+            Font res;
+            try { res = Font.FromLogFont(lf); } catch { res = new Font(_fontFamily, px, weight >= 600 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
+            _gdiFontWeights[res] = weight;
+            return res;
+        }
+
+        private string GdiFontCacheToken(Font font)
+        {
+            int wt = 400;
+            if (font != null && !_gdiFontWeights.TryGetValue(font, out wt))
+                wt = (font.Style & FontStyle.Bold) != 0 ? 700 : 400;
+            return (font != null ? font.Name + "|" + font.Height : "null") + "|" + wt;
+        }
+
+        /// <summary>把灵动岛面板旧的 GDI+ 字号统一映射到同一套 GDI 提示字体，避免同一面板混用两种抗锯齿栅格化。</summary>
+        private Font IslandGdiFont(Font src)
+        {
+            if (src == null) return _gdiIslandLine;
+            if (src == _fIslandTitle || src == _fIslandPillTitle) return _gdiIslandTitle != null ? _gdiIslandTitle : _gdiCardTitle;
+            if (src == _fIslandArtist) return _gdiIslandArtist != null ? _gdiIslandArtist : _gdiCardAux;
+            if (src == _fIslandTime) return _gdiIslandTime != null ? _gdiIslandTime : _gdiSmall;
+            if (src == _fIslandLyric || src == _fIslandLyricAux) return _gdiIslandLyric != null ? _gdiIslandLyric : _gdiCardLyric;
+            if (src == _fIslandLine) return _gdiIslandLine != null ? _gdiIslandLine : _gdiBarAux;
+            if (src == _fIslandPillSub) return _gdiIslandPillSub != null ? _gdiIslandPillSub : _gdiCardAux;
+            if (src == _fAux) return _gdiIslandAux != null ? _gdiIslandAux : _gdiCardAux;
+            return _gdiIslandLine != null ? _gdiIslandLine : src;
         }
 
         private void ClearGdiTextCache()
@@ -288,10 +340,10 @@ namespace PeripheralBattery
         private Bitmap GetGdiTextMask(string text, Font font)
         {
             if (string.IsNullOrEmpty(text) || font == null) return null;
-            string key = font.Name + "|" + font.SizeInPoints.ToString("F2") + "|" + font.Style + "|" + text;
+            string key = GdiFontCacheToken(font) + "|" + text;
             Bitmap cached;
             if (_gdiTextMaskCache.TryGetValue(key, out cached)) return cached;
-            if (_gdiTextMaskCache.Count > 48) ClearGdiTextCache();
+            if (_gdiTextMaskCache.Count > 96) ClearGdiTextCache();
             Size sz = TextRenderer.MeasureText(text, font, new Size(4000, 200), GdiTextFlags);
             int w = Math.Max(1, sz.Width + 4), h = Math.Max(1, sz.Height + 4);
             Bitmap raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
@@ -325,7 +377,7 @@ namespace PeripheralBattery
         private Bitmap GetGdiColoredText(string text, Font font, Color c1, Color c2, int alphaMul)
         {
             if (string.IsNullOrEmpty(text) || font == null || alphaMul <= 0) return null;
-            string key = font.Name + "|" + font.SizeInPoints.ToString("F2") + "|" + font.Style + "|" + text + "|" + c1.ToArgb() + "|" + c2.ToArgb() + "|" + alphaMul;
+            string key = GdiFontCacheToken(font) + "|" + text + "|" + c1.ToArgb() + "|" + c2.ToArgb() + "|" + alphaMul;
             Bitmap cached;
             if (_gdiTextColorCache.TryGetValue(key, out cached)) return cached;
             Bitmap mask = GetGdiTextMask(text, font);
@@ -505,7 +557,22 @@ namespace PeripheralBattery
             try { if (_gdiCardTitle != null) _gdiCardTitle.Dispose(); } catch { }
             try { if (_gdiCardLyric != null) _gdiCardLyric.Dispose(); } catch { }
             try { if (_gdiCardAux != null) _gdiCardAux.Dispose(); } catch { }
+            try { if (_gdiBarLyric != null) _gdiBarLyric.Dispose(); } catch { }
+            try { if (_gdiBarAux != null) _gdiBarAux.Dispose(); } catch { }
+            try { if (_gdiClock != null) _gdiClock.Dispose(); } catch { }
+            try { if (_gdiSmall != null) _gdiSmall.Dispose(); } catch { }
             _gdiCardTitle = null; _gdiCardLyric = null; _gdiCardAux = null;
+            _gdiBarLyric = null; _gdiBarAux = null; _gdiClock = null; _gdiSmall = null;
+            try { if (_gdiIslandTitle != null) _gdiIslandTitle.Dispose(); } catch { }
+            try { if (_gdiIslandArtist != null) _gdiIslandArtist.Dispose(); } catch { }
+            try { if (_gdiIslandTime != null) _gdiIslandTime.Dispose(); } catch { }
+            try { if (_gdiIslandLyric != null) _gdiIslandLyric.Dispose(); } catch { }
+            try { if (_gdiIslandLine != null) _gdiIslandLine.Dispose(); } catch { }
+            try { if (_gdiIslandPillSub != null) _gdiIslandPillSub.Dispose(); } catch { }
+            try { if (_gdiIslandAux != null) _gdiIslandAux.Dispose(); } catch { }
+            _gdiIslandTitle = null; _gdiIslandArtist = null; _gdiIslandTime = null; _gdiIslandLyric = null;
+            _gdiIslandLine = null; _gdiIslandPillSub = null; _gdiIslandAux = null;
+            _gdiFontWeights.Clear();
             ClearGdiTextCache();
         }
 
@@ -553,6 +620,7 @@ namespace PeripheralBattery
                 }
                 int nowTick = Environment.TickCount;
                 bool islandPanel = IsIslandPanelCfg(cfg);
+                UpdateLockedMoveUnlock(cfg, TaskbarLyricsConfig.NormalizeMode(cfg.Mode));
 
                 // v18.52：灵动岛自动收起（点击屏幕其他位置 / 鼠标离开面板）
                 if (islandPanel) UpdateIslandAutoCollapse(cfg, nowTick);
@@ -655,6 +723,8 @@ namespace PeripheralBattery
                     bool activeMotion = _marqueeActive || _forceAnim || snPlaying || _lyricsPopupOpen;
                     wantInterval = activeMotion ? 50 : 160;
                 }
+                // 鼠标穿透模式下按住 Alt 时提高轮询频率，及时临时接管鼠标以支持拖动位置
+                if (cfg.Locked && (GetAsyncKeyState(0x12) & 0x8000) != 0 && wantInterval > 20) wantInterval = 20;
                 if (_timer.Interval != wantInterval) _timer.Interval = wantInterval;
 
                 // 沉浸模式：鼠标离开时降低底色不透明度，让系统任务栏透出来；移入恢复玻璃覆盖
@@ -878,7 +948,7 @@ namespace PeripheralBattery
                 _panelOffset = 0;
                 _hitDx = 0f; _hitDy = 0f;
             }
-            ApplyClickThrough(mode == "floating" && cfg.Locked);
+            ApplyClickThrough(mode == "floating" && cfg.Locked && !_tempMoveUnlock);
 
             // 首次渲染 / 配置被外部修改（如设置页点击「悬浮样式」）时，统一校正悬浮歌词位置
             string rawStyleNow = TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle);
@@ -1015,7 +1085,8 @@ namespace PeripheralBattery
                 .Append(sn.Title ?? "").Append('|').Append(sn.Artist ?? "").Append('|').Append(sn.AppId ?? "").Append('|')
                 .Append(sn.DurationMs).Append('|');
             sb.Append(ls != null ? ls.Status : "idle").Append('|').Append(ls != null ? ls.TrackKey : "").Append('|')
-                .Append(_cover != null && !string.IsNullOrEmpty(_loadedCoverPath) ? "c" : "").Append('|');
+                .Append(_cover != null && !string.IsNullOrEmpty(_loadedCoverPath) ? "c" : "").Append('|')
+                .Append(_loadedCoverPath ?? "").Append('|');
             sb.Append(view.HasDoc ? '1' : '0').Append(view.HasLine ? '1' : '0').Append(view.Index).Append('|')
                 .Append(view.Text ?? "").Append('|').Append(view.Aux ?? "").Append('|').Append(view.StateText ?? "").Append('|');
             bool islandPanelSig = mode == "floating" && TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle) == "panel";
@@ -1078,7 +1149,12 @@ namespace PeripheralBattery
                         TaskbarLyricsLibrary.RequestLxMine(sn.LxSource, sn.LxId, sn.LxMid, sn.LxHash, sn.LxNumericId, sn.LxCoverUrl,
                             sn.Title, sn.Artist, sn.DurationMs, cfg.LocalDir, false);
                     else if (!reuseLx)
-                        TaskbarLyricsLibrary.Request(sn.Title, sn.Artist, sn.DurationMs, cfg.LocalDir, false);
+                    {
+                        string platform = "";
+                        try { platform = TaskbarMediaMonitor.PlatformKey(sn.AppId ?? ""); } catch { }
+                        // 适配 QQ 音乐/网易云/酷狗等平台：按播放平台优先匹配同源歌词（QQ 音乐优先 QQ 歌词库，酷狗优先酷狗歌词库）
+                        TaskbarLyricsLibrary.Request(sn.Title, sn.Artist, sn.DurationMs, cfg.LocalDir, false, platform);
+                    }
                 }
                 LyricsFetchState st = TaskbarLyricsLibrary.Current;
                 if (st == null || st.TrackKey != key)
@@ -1193,9 +1269,29 @@ namespace PeripheralBattery
         private void EnsureCover(LyricsFetchState st)
         {
             string path = st != null ? (st.CoverPath ?? "") : "";
-            if (path == _loadedCoverPath) return;
+            // v18.73：优先使用 Windows 媒体会话（SMTC）自带的官方专辑封面，
+            // QQ 音乐 / 网易云 / 酷狗 / 酷我 / 汽水等平台均走同一通道，避免在线歌词库匹配错封面或没有封面
+            TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
+            byte[] art = sn.HasSession ? sn.Artwork : null;
+            bool hasArt = art != null && art.Length > 512;
+            string key = hasArt
+                ? ("art:" + art.Length + ":" + (sn.Title ?? "") + "|" + (sn.Artist ?? ""))
+                : ("file:" + path);
+            if (key == _loadedCoverPath) return;
             ClearCover();
-            _loadedCoverPath = path;
+            _loadedCoverPath = key;
+            if (hasArt)
+            {
+                try
+                {
+                    using (MemoryStream ms = new MemoryStream(art))
+                    using (Image tmp = Image.FromStream(ms))
+                        _cover = new Bitmap(tmp);
+                    _coverSmall = MakeCoverSmall(_cover, 128);
+                    return;
+                }
+                catch { _cover = null; _coverSmall = null; }
+            }
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
             try
             {
@@ -1460,8 +1556,8 @@ namespace PeripheralBattery
                 return true;
             }
             int fw, fh;
-            if (style == "bar") { fw = (int)(640 * s); fh = (int)(104 * s); }
-            else { fw = (int)(566 * s); fh = (int)(74 * s); }
+            if (style == "bar") { fw = (int)Math.Round(BarW * s); fh = (int)Math.Round(BarH * s); }
+            else { fw = (int)Math.Round(566 * s); fh = (int)Math.Round(74 * s); }
             if (fw > work.Width - 8) fw = work.Width - 8;
             if (fh > work.Height - 8) fh = work.Height - 8;
             int fx, fy;
@@ -1484,19 +1580,77 @@ namespace PeripheralBattery
             return true;
         }
 
-        /// <summary>悬浮歌词（透明歌词条 / 胶囊）的统一默认位置：水平居中、贴近任务栏上方，不再忽左忽右。</summary>
+        /// <summary>悬浮歌词默认位置：歌词条默认停靠任务栏内部（托盘/电量条左侧，垂直居中）；胶囊默认贴近任务栏上方。</summary>
         private Rectangle DefaultFloatRect(string style, float s)
         {
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             bool bar = string.Equals(style, "bar", StringComparison.OrdinalIgnoreCase);
-            int fw = (int)Math.Round((bar ? 640f : 566f) * s);
-            int fh = (int)Math.Round((bar ? 104f : 74f) * s);
+            int fw = (int)Math.Round((bar ? BarW : 566f) * s);
+            int fh = (int)Math.Round((bar ? BarH : 74f) * s);
+            if (bar)
+            {
+                Rectangle tb = GetTaskbarRect();
+                bool tbOk = tb.Width > 80 && tb.Height > 8 && tb.Height < 160 && tb.Width >= tb.Height * 3;
+                if (tbOk)
+                {
+                    if (fw > tb.Width - 16) fw = Math.Max(160, tb.Width - 16);
+                    if (fh > tb.Height - 4) fh = Math.Max(24, tb.Height - 4);
+                    Rectangle anchor = Rectangle.Empty;
+                    try { if (StripBoundsProvider != null) anchor = StripBoundsProvider(); } catch { }
+                    int rightLimit = tb.Right - (int)Math.Round(430f * s);
+                    if (anchor.Width > 0 && anchor.Y >= tb.Top && anchor.Y <= tb.Bottom) rightLimit = anchor.Left - (int)Math.Round(8f * s);
+                    int fx = rightLimit - fw;
+                    int minX = tb.Left + (int)Math.Round(8f * s);
+                    int maxX = tb.Right - fw - (int)Math.Round(8f * s);
+                    if (maxX < minX) maxX = minX;
+                    if (fx < minX) fx = minX;
+                    if (fx > maxX) fx = maxX;
+                    int fy = tb.Top + (tb.Height - fh) / 2;
+                    return new Rectangle(fx, fy, fw, fh);
+                }
+            }
             if (fw > work.Width - 8) fw = Math.Max(80, work.Width - 8);
             if (fh > work.Height - 8) fh = Math.Max(40, work.Height - 8);
-            int fx = work.Left + (work.Width - fw) / 2;
-            int fy = work.Bottom - fh - (int)Math.Round(14f * s);
-            if (fy < work.Top + 10) fy = work.Top + 10;
-            return new Rectangle(fx, fy, fw, fh);
+            int cx = work.Left + (work.Width - fw) / 2;
+            int cy = work.Bottom - fh - (int)Math.Round(14f * s);
+            if (cy < work.Top + 10) cy = work.Top + 10;
+            return new Rectangle(cx, cy, fw, fh);
+        }
+
+        /// <summary>把悬浮歌词直接摆到主屏工作区中央（穿透锁定时也可用，设置页「移到桌面中央」调用）。</summary>
+        public static void CenterFloatingOnDesktop(TaskbarLyricsConfig cfg)
+        {
+            if (cfg == null) return;
+            cfg.Mode = "floating";
+            float s = 1f;
+            try { s = Math.Max(1f, Native.GetDpiForSystem() / 96f); } catch { s = 1f; }
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            string style = TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle);
+            if (style == "panel")
+            {
+                // 歌词面板的“收起至任务栏”形态固定停靠任务栏；要放到桌面中央则用可自由摆放的悬浮球形态
+                cfg.IslandCollapse = "ball";
+                int d = (int)Math.Round(IslandBallSize * s);
+                if (d > work.Width - 8) d = Math.Max(40, work.Width - 8);
+                if (d > work.Height - 8) d = Math.Max(40, work.Height - 8);
+                cfg.BallX = work.Left + Math.Max(0, (work.Width - d) / 2);
+                cfg.BallY = work.Top + Math.Max(0, (work.Height - d) / 2);
+                int ew = (int)Math.Round(IslandExpandedW * s), eh = (int)Math.Round(IslandExpandedH * s);
+                if (ew > work.Width - 16) ew = Math.Max(200, work.Width - 16);
+                if (eh > work.Height - 24) eh = Math.Max(160, work.Height - 24);
+                cfg.FloatX = work.Left + Math.Max(8, (work.Width - ew) / 2);
+                cfg.FloatY = work.Top + Math.Max(8, (work.Height - eh) / 2);
+            }
+            else
+            {
+                bool bar = string.Equals(style, "bar", StringComparison.OrdinalIgnoreCase);
+                int fw = (int)Math.Round((bar ? BarW : 566f) * s);
+                int fh = (int)Math.Round((bar ? BarH : 74f) * s);
+                if (fw > work.Width - 8) fw = Math.Max(80, work.Width - 8);
+                if (fh > work.Height - 8) fh = Math.Max(40, work.Height - 8);
+                cfg.FloatX = work.Left + Math.Max(0, (work.Width - fw) / 2);
+                cfg.FloatY = work.Top + Math.Max(0, (work.Height - fh) / 2);
+            }
         }
 
         private void NormalizeFloatPlacementOnEnter(TaskbarLyricsConfig cfg, string mode, string style)
@@ -1511,8 +1665,8 @@ namespace PeripheralBattery
             }
             Rectangle probe = new Rectangle(cfg.FloatX, cfg.FloatY, def.Width, def.Height);
             Rectangle area;
-            try { area = Screen.FromRectangle(probe).WorkingArea; }
-            catch { area = Screen.PrimaryScreen.WorkingArea; }
+            try { area = Screen.FromRectangle(probe).Bounds; }
+            catch { area = Screen.PrimaryScreen.Bounds; }
             bool bad = cfg.FloatX < area.Left - 60 || cfg.FloatX + def.Width > area.Right + 60
                 || cfg.FloatY < area.Top - 20 || cfg.FloatY + def.Height > area.Bottom + 4;
             if (!bad) return;
@@ -1541,11 +1695,12 @@ namespace PeripheralBattery
                 int nx, ny;
                 if (fromFloating && hadRect)
                 {
-                    // 胶囊 ↔ 透明歌词条：以原视觉中心对齐并保持底边位置；若原先是任务栏里的灵动岛胶囊则落在任务栏上方
+                    // 胶囊 ↔ 透明歌词条：以原视觉中心对齐并保持底边位置；歌词条允许落在任务栏内部
                     nx = (int)Math.Round(prevCx - fw / 2f);
                     int bottom = (int)Math.Round(prevBottom);
-                    int maxBottom = work.Bottom - (int)Math.Round(14f * s);
-                    if (bottom > work.Bottom || bottom < work.Top + fh) bottom = maxBottom;
+                    Rectangle scr = Screen.PrimaryScreen.Bounds;
+                    int maxBottom = newStyle == "bar" ? scr.Bottom - (int)Math.Round(2f * s) : work.Bottom - (int)Math.Round(14f * s);
+                    if (bottom > maxBottom || bottom < scr.Top + fh) bottom = maxBottom;
                     ny = bottom - fh;
                 }
                 else
@@ -1553,11 +1708,13 @@ namespace PeripheralBattery
                     nx = def.X;
                     ny = def.Y;
                 }
+                Rectangle scr2 = Screen.PrimaryScreen.Bounds;
                 int minX = work.Left + 8, maxX = work.Right - fw - 8;
                 if (maxX < minX) maxX = minX;
                 if (nx < minX) nx = minX;
                 if (nx > maxX) nx = maxX;
-                int minY = work.Top + 8, maxY = work.Bottom - fh - 8;
+                int minY = newStyle == "bar" ? scr2.Top + (int)Math.Round(2f * s) : work.Top + 8;
+                int maxY = newStyle == "bar" ? scr2.Bottom - fh - (int)Math.Round(2f * s) : work.Bottom - fh - 8;
                 if (maxY < minY) maxY = minY;
                 if (ny < minY) ny = minY;
                 if (ny > maxY) ny = maxY;
@@ -1581,27 +1738,24 @@ namespace PeripheralBattery
                 }
                 else
                 {
-                    Rectangle tb = GetTaskbarRect();
-                    bool tbOk = tb.Width > 80 && tb.Height > 8 && tb.Height < 160 && tb.Width >= tb.Height * 3;
-                    int cw = (int)Math.Round(IslandPillW * s);
-                    if (cw > work.Width - 8) cw = Math.Max(120, work.Width - 8);
+                    // v18.69：切换样式时保持视觉中心与底边位置；胶囊可自由摆放在桌面任意位置（不再强制吸附任务栏）
+                    Rectangle vs = SystemInformation.VirtualScreen;
+                    int cw = (int)Math.Round(IslandPillW * s), ch = (int)Math.Round(IslandPillH * s);
+                    if (cw > vs.Width - 8) cw = Math.Max(120, vs.Width - 8);
                     int nx = (int)Math.Round(prevCx - cw / 2f);
-                    if (tbOk)
-                    {
-                        if (cw > tb.Width - 8) cw = Math.Max(120, tb.Width - 8);
-                        int minX = tb.Left + (int)Math.Round(4f * s);
-                        int maxX = tb.Right - cw - (int)Math.Round(4f * s);
-                        if (maxX < minX) maxX = minX;
-                        if (nx < minX) nx = minX;
-                        if (nx > maxX) nx = maxX;
-                        cfg.IslandTaskbarX = nx;
-                    }
-                    else
-                    {
-                        int ew = (int)Math.Round(IslandExpandedW * s), eh = (int)Math.Round(IslandExpandedH * s);
-                        cfg.FloatX = Math.Max(work.Left + 8, Math.Min(work.Right - ew - 8, (int)Math.Round(prevCx - ew / 2f)));
-                        cfg.FloatY = Math.Max(work.Top + 8, work.Bottom - eh - (int)Math.Round(12f * s));
-                    }
+                    int ny = (int)Math.Round(prevBottom - ch);
+                    int minX = vs.Left + (int)Math.Round(4f * s);
+                    int maxX = vs.Right - cw - (int)Math.Round(4f * s);
+                    if (maxX < minX) maxX = minX;
+                    int minY = vs.Top + (int)Math.Round(4f * s);
+                    int maxY = vs.Bottom - ch - (int)Math.Round(4f * s);
+                    if (maxY < minY) maxY = minY;
+                    if (nx < minX) nx = minX;
+                    if (nx > maxX) nx = maxX;
+                    if (ny < minY) ny = minY;
+                    if (ny > maxY) ny = maxY;
+                    cfg.IslandTaskbarX = nx;
+                    cfg.IslandTaskbarY = ny;
                 }
             }
             try { _state.SaveConfig(); } catch { }
@@ -1617,14 +1771,14 @@ namespace PeripheralBattery
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
             Rectangle vs = SystemInformation.VirtualScreen;
             int ew = (int)Math.Round(IslandExpandedW * s), eh = (int)Math.Round(IslandExpandedH * s);
-            if (ew > work.Width - 16) ew = Math.Max(200, work.Width - 16);
-            if (eh > work.Height - 24) eh = Math.Max(160, work.Height - 24);
+            if (ew > vs.Width - 16) ew = Math.Max(200, vs.Width - 16);
+            if (eh > vs.Height - 24) eh = Math.Max(160, vs.Height - 24);
             bool ballMode = TaskbarLyricsConfig.NormalizeIslandCollapse(cfg != null ? cfg.IslandCollapse : "taskbar") == "ball";
             if (ballMode)
             {
                 int d = (int)Math.Round(IslandBallSize * s);
-                if (d > work.Width - 8) d = Math.Max(40, work.Width - 8);
-                if (d > work.Height - 8) d = Math.Max(40, work.Height - 8);
+                if (d > vs.Width - 8) d = Math.Max(40, vs.Width - 8);
+                if (d > vs.Height - 8) d = Math.Max(40, vs.Height - 8);
                 int bx, by;
                 if (cfg != null && cfg.BallX >= 0 && cfg.BallY >= 0)
                 {
@@ -1636,25 +1790,32 @@ namespace PeripheralBattery
                     bx = work.Right - d - (int)Math.Round(22f * s);
                     by = work.Bottom - d - (int)Math.Round(92f * s);
                 }
-                if (bx < work.Left + 4) bx = work.Left + 4;
-                if (bx > work.Right - d - 4) bx = work.Right - d - 4;
-                if (by < work.Top + 4) by = work.Top + 4;
-                if (by > work.Bottom - d - 4) by = work.Bottom - d - 4;
+                // v18.69：悬浮球可自由拖到整个桌面（含任务栏与多显示器虚拟屏幕）任意位置
+                int bMinX = vs.Left + 4, bMaxX = vs.Right - d - 4;
+                int bMinY = vs.Top + 4, bMaxY = vs.Bottom - d - 4;
+                if (bMaxX < bMinX) bMaxX = bMinX;
+                if (bMaxY < bMinY) bMaxY = bMinY;
+                if (bx < bMinX) bx = bMinX;
+                if (bx > bMaxX) bx = bMaxX;
+                if (by < bMinY) by = bMinY;
+                if (by > bMaxY) by = bMaxY;
                 collapsed = new Rectangle(bx, by, d, d);
                 float ccx = bx + d / 2f, ccy = by + d / 2f;
                 int ex = (int)Math.Round(ccx - ew / 2f);
                 int ey = (int)Math.Round(ccy - eh / 2f);
-                if (ex < work.Left + 8) ex = work.Left + 8;
-                if (ex > work.Right - ew - 8) ex = work.Right - ew - 8;
-                if (ex < 0) ex = 0;
-                if (ey < work.Top + 8) ey = work.Top + 8;
-                if (ey > work.Bottom - eh - (int)Math.Round(12f * s)) ey = work.Bottom - eh - (int)Math.Round(12f * s);
-                if (ey < 0) ey = 0;
+                int eMinX = vs.Left + 8, eMaxX = vs.Right - ew - 8;
+                int eMinY = vs.Top + 8, eMaxY = vs.Bottom - eh - 8;
+                if (eMaxX < eMinX) eMaxX = eMinX;
+                if (eMaxY < eMinY) eMaxY = eMinY;
+                if (ex < eMinX) ex = eMinX;
+                if (ex > eMaxX) ex = eMaxX;
+                if (ey < eMinY) ey = eMinY;
+                if (ey > eMaxY) ey = eMaxY;
                 expanded = new Rectangle(ex, ey, ew, eh);
                 return;
             }
-            // v18.57：「收起至：任务栏」改为真正停靠在任务栏内——胶囊底边贴住任务栏底边、主体落在任务栏条里，
-            // 可在任务栏上左右拖动（IslandTaskbarX）；点击后展开面板从胶囊上方平滑生长出来。
+            // v18.69：任务栏胶囊默认仍停靠在任务栏内（IslandTaskbarY=-1 自动垂直居中），
+            // 但支持自由拖动到桌面任意位置：拖动后同时保存 X/Y，展开面板始终跟随胶囊。
             Rectangle tb = GetTaskbarRect();
             bool tbOk = tb.Width > 80 && tb.Height > 8 && tb.Height < 160 && tb.Width >= tb.Height * 3;
             int cw = (int)Math.Round(IslandPillW * s), ch = (int)Math.Round(IslandPillH * s);
@@ -1662,52 +1823,50 @@ namespace PeripheralBattery
             {
                 if (cw > tb.Width - 8) cw = Math.Max(120, tb.Width - 8);
                 if (ch > tb.Height - 8) ch = Math.Max(28, tb.Height - 8);
-                int dockX;
-                if (cfg != null && cfg.IslandTaskbarX >= 0) dockX = cfg.IslandTaskbarX;
-                else dockX = tb.Right - cw - (int)Math.Round(430f * s); // 默认停在系统托盘左侧的空位
-                int minX = tb.Left + (int)Math.Round(4f * s);
-                int maxX = tb.Right - cw - (int)Math.Round(4f * s);
-                if (maxX < minX) maxX = minX;
-                if (dockX < minX) dockX = minX;
-                if (dockX > maxX) dockX = maxX;
-                // v18.60：胶囊高度贴合任务栏并垂直居中，不再高出任务栏上沿
-                int cy = tb.Top + (tb.Height - ch) / 2;
-                if (cy < tb.Top + 2) cy = tb.Top + 2;
-                if (cy + ch > tb.Bottom - 2) cy = tb.Bottom - 2 - ch;
-                collapsed = new Rectangle(dockX, cy, cw, ch);
-                int exx = dockX + (cw - ew) / 2;
-                if (exx < work.Left + 8) exx = work.Left + 8;
-                if (exx > work.Right - ew - 8) exx = work.Right - ew - 8;
-                if (ew > work.Width - 16) exx = Math.Max(0, work.Left + (work.Width - ew) / 2);
-                // v18.59：展开面板允许显示在任务栏上——下边框与任务栏底边对齐（落到任务栏条内/屏幕底边），
-                // 从停靠胶囊向上平滑展开，底部“收起至”切换栏与面板一起覆盖在任务栏区域上。
-                int eyy = tb.Bottom - eh;
-                if (eyy < work.Top + 8) eyy = work.Top + 8;
-                expanded = new Rectangle(exx, eyy, ew, eh);
-                return;
             }
-            // 兜底：取不到任务栏时仍收在任务栏上方的工作区底部
-            int fx2, fy2;
-            if (cfg != null && cfg.FloatX >= 0 && cfg.FloatY >= 0)
+            if (cw > vs.Width - 8) cw = Math.Max(120, vs.Width - 8);
+            if (ch > vs.Height - 8) ch = Math.Max(28, vs.Height - 8);
+            bool freeY = cfg != null && cfg.IslandTaskbarY >= 0;
+            int px, py;
+            if (cfg != null && cfg.IslandTaskbarX >= 0) px = cfg.IslandTaskbarX;
+            else px = tbOk ? tb.Right - cw - (int)Math.Round(430f * s) : work.Right - cw - (int)Math.Round(22f * s);
+            if (freeY) py = cfg.IslandTaskbarY;
+            else py = tbOk ? tb.Top + (tb.Height - ch) / 2 : work.Bottom - ch - (int)Math.Round(14f * s);
+            int minX, maxX, minY, maxY;
+            if (!freeY && tbOk)
             {
-                fx2 = cfg.FloatX; fy2 = cfg.FloatY;
-                if (fx2 < work.Left) fx2 = work.Left;
-                if (fx2 > work.Right - ew) fx2 = work.Right - ew;
-                int maxY2 = work.Bottom - eh - (int)Math.Round(12f * s);
-                if (fy2 < work.Top + 8) fy2 = work.Top + 8;
-                if (fy2 > maxY2) fy2 = maxY2;
+                minX = tb.Left + (int)Math.Round(4f * s);
+                maxX = tb.Right - cw - (int)Math.Round(4f * s);
+                minY = tb.Top + (int)Math.Round(2f * s);
+                maxY = tb.Bottom - ch - (int)Math.Round(2f * s);
             }
             else
             {
-                fx2 = work.Left + (work.Width - ew) / 2;
-                fy2 = work.Bottom - eh - (int)Math.Round(12f * s);
-                if (fy2 < work.Top + 10) fy2 = work.Top + 10;
+                minX = vs.Left + (int)Math.Round(4f * s);
+                maxX = vs.Right - cw - (int)Math.Round(4f * s);
+                minY = vs.Top + (int)Math.Round(4f * s);
+                maxY = vs.Bottom - ch - (int)Math.Round(4f * s);
             }
-            expanded = new Rectangle(fx2, fy2, ew, eh);
-            if (cw > ew) cw = ew;
-            int cx2 = fx2 + (ew - cw) / 2;
-            int cy2 = fy2 + eh - ch;
-            collapsed = new Rectangle(cx2, cy2, cw, ch);
+            if (maxX < minX) maxX = minX;
+            if (maxY < minY) maxY = minY;
+            if (px < minX) px = minX;
+            if (px > maxX) px = maxX;
+            if (py < minY) py = minY;
+            if (py > maxY) py = maxY;
+            collapsed = new Rectangle(px, py, cw, ch);
+            // 展开面板：水平居中对齐胶囊；默认停靠任务栏时下沿与任务栏底边齐平，拖到别处时从胶囊底部上方展开
+            int gap = (int)Math.Round(4f * s);
+            int exx = px + (cw - ew) / 2;
+            int eyy = py + ch + gap - eh;
+            int exMin = vs.Left + 8, exMax = vs.Right - ew - 8;
+            int eyMin = vs.Top + 8, eyMax = vs.Bottom - eh - 8;
+            if (exMax < exMin) exMax = exMin;
+            if (eyMax < eyMin) eyMax = eyMin;
+            if (exx < exMin) exx = exMin;
+            if (exx > exMax) exx = exMax;
+            if (eyy < eyMin) eyy = eyMin;
+            if (eyy > eyMax) eyy = eyMax;
+            expanded = new Rectangle(exx, eyy, ew, eh);
         }
 
         private Rectangle TryReserveAppBar(int edge, Rectangle draft, Rectangle screen, Rectangle taskbar)
@@ -2033,8 +2192,84 @@ namespace PeripheralBattery
             return light;
         }
 
+        /// <summary>采样歌词条四周 4 个窄条区域的实际画面亮度（避开条自身，防止把文字采样进去造成明暗闪烁）。</summary>
+        private double SampleBackdropAroundBar()
+        {
+            Rectangle r = new Rectangle(_curX, _curY, _curW, _curH);
+            int now = Environment.TickCount;
+            int age = unchecked(now - _barLumTick);
+            if (_barLum >= 0 && r == _barLumRect && age >= 0 && age < 1500) return _barLum;
+            double sum = 0;
+            int n = 0;
+            try
+            {
+                if (r.Width > 0 && r.Height > 0)
+                {
+                    Rectangle vs = SystemInformation.VirtualScreen;
+                    int bandY = r.Y + (int)Math.Round(6f * _scale);
+                    int bandH = Math.Max(4, Math.Min(r.Height - (int)Math.Round(12f * _scale), (int)Math.Round(20f * _scale)));
+                    int strip = Math.Max(4, (int)Math.Round(6f * _scale));
+                    int gap = Math.Max(4, (int)Math.Round(10f * _scale));
+                    int edgeW = Math.Min((int)Math.Round(30f * _scale), Math.Max(6, r.Width - 16));
+                    Rectangle[] probes = new Rectangle[]
+                    {
+                        new Rectangle(r.X - gap, bandY, strip, bandH),
+                        new Rectangle(r.Right + gap - strip, bandY, strip, bandH),
+                        new Rectangle(r.X + 8, r.Y - gap, edgeW, strip),
+                        new Rectangle(r.X + 8, r.Bottom + gap - strip, edgeW, strip)
+                    };
+                    foreach (Rectangle pr in probes)
+                    {
+                        Rectangle q = Rectangle.Intersect(pr, vs);
+                        if (q.Width < 2 || q.Height < 2) continue;
+                        using (Bitmap bmp = new Bitmap(q.Width, q.Height, PixelFormat.Format32bppArgb))
+                        {
+                            using (Graphics sg = Graphics.FromImage(bmp))
+                                sg.CopyFromScreen(q.X, q.Y, 0, 0, new Size(q.Width, q.Height), CopyPixelOperation.SourceCopy);
+                            for (int y = 0; y < q.Height; y++)
+                                for (int x = 0; x < q.Width; x++)
+                                    sum += ApparentLuminance(bmp.GetPixel(x, y));
+                            n += q.Width * q.Height;
+                        }
+                    }
+                }
+            }
+            catch { }
+            double result = n >= 8 ? sum / n : EstimatedBackdropLuminance();
+            _barLum = Math.Max(0.0, Math.Min(1.0, result));
+            _barLumTick = now;
+            _barLumRect = r;
+            return _barLum;
+        }
+
         private void PrepareCardVisual(TaskbarLyricsConfig cfg, string mode)
         {
+            string styleNow = TaskbarLyricsConfig.NormalizeFloatStyle(cfg != null ? cfg.FloatStyle : "");
+            if ((mode == "floating" && (styleNow == "bar" || styleNow == "capsule")) || mode == "dock" || mode == "immersive")
+            {
+                // v18.69：悬浮歌词条 / 胶囊 / Dock / 沉浸任务栏统一为同一种深色烟熏液态玻璃 + 高对比冷白/亮蓝字；
+                // 低透明度或透明底时按实际画面亮度自动选深浅字，手动文字配色始终优先
+                string tm = TaskbarLyricsConfig.NormalizeTextMode(cfg != null ? cfg.TextMode : "auto");
+                string bg = TaskbarLyricsConfig.NormalizeBgMode(cfg != null ? cfg.BgMode : "glass");
+                bool light;
+                if (tm == "light") light = true;
+                else if (tm == "dark") light = false;
+                else if (bg == "glass" && GlassOpacityFactor(cfg) >= 0.30f) light = true;
+                else if (bg == "custom")
+                {
+                    Color c = ParseHexRgb(cfg != null ? cfg.BgHex : "#FFFFFF", Color.White);
+                    double op = Math.Max(0, Math.Min(100, cfg != null ? cfg.BgOpacity : 100)) / 100.0;
+                    double eff = ApparentLuminance(c) * op + SampleBackdropAroundBar() * (1.0 - op);
+                    light = eff < 0.56;
+                }
+                else light = SampleBackdropAroundBar() < 0.55;
+                _lightText = light;
+                _textShadow = light;
+                _textShadowColor = light ? Color.Black : Color.White;
+                _textShadowAlpha = light ? 165 : 0;
+                _islandShadowBoost = 1f;
+                return;
+            }
             bool shadow;
             _lightText = ResolveLightText(cfg, mode, out shadow);
             _textShadow = shadow;
@@ -2381,14 +2616,12 @@ namespace PeripheralBattery
         /// <summary>v18.68.3：灵动岛深色玻璃上的文字——未启用全局描边时补一层柔和的黑色投影，让白字/浅字在透亮玻璃上依然锐利清晰。</summary>
         private void DrawIslandText(Graphics g, string text, Font font, Color color, RectangleF rect, StringAlignment align, float s, int shadowAlpha)
         {
-            if (_textShadow) DrawText(g, text, font, color, rect, align, true);
-            else if (_lightText)
-            {
-                int sa = (int)Math.Round(shadowAlpha * _islandShadowBoost);
-                if (sa > 236) sa = 236;
-                DrawTextShadow(g, text, font, color, rect, align, s, sa);
-            }
-            else DrawText(g, text, font, color, rect, align, true);
+            if (string.IsNullOrEmpty(text) || font == null || color.A <= 0) return;
+            Font gf = IslandGdiFont(font);
+            int sa = shadowAlpha;
+            if (_lightText && _islandShadowBoost > 0f) sa = (int)Math.Round(shadowAlpha * _islandShadowBoost);
+            if (sa > 236) sa = 236;
+            DrawGdiCardText(g, text, gf, color, rect, align, s, sa, true);
         }
 
         private static float Ease01(float t)
@@ -2557,7 +2790,8 @@ namespace PeripheralBattery
                 }
             }
             Color tc = primary ? Color.White : (_lightText ? Color.FromArgb(248, 250, 252) : Color.FromArgb(255, 30, 41, 59));
-            DrawText(g, text, _fBtn, tc, r, StringAlignment.Center, false);
+            if (_gdiCardAux != null) DrawGdiCardText(g, text, _gdiCardAux, tc, r, StringAlignment.Center, s, 0, false);
+            else DrawText(g, text, _fBtn, tc, r, StringAlignment.Center, false);
             AddHit(key, r);
         }
 
@@ -2662,258 +2896,269 @@ namespace PeripheralBattery
 
         // ───────────────────────── 模式 2：沉浸整条任务栏 ─────────────────────────
 
+        private void DrawHoverPillBg(Graphics g, RectangleF r, string key, float radius, float s)
+        {
+            if (_hoverKey != key && _pressedKey != key) return;
+            bool pressed = _pressedKey == key;
+            int alpha = pressed ? (_lightText ? 40 : 24) : (_lightText ? 26 : 14);
+            using (GraphicsPath p = GlassUi.Round(r, radius < 0f ? r.Height / 2f : radius))
+            using (SolidBrush b = new SolidBrush(_lightText ? Color.FromArgb(alpha, 255, 255, 255) : Color.FromArgb(alpha, 15, 23, 42)))
+                g.FillPath(b, p);
+        }
+
         private void DrawImmersive(Graphics g, int W, int H, TaskbarLyricsConfig cfg, LyricView view)
         {
+            // v18.69 重做：统一深色烟熏液态玻璃 + GDI 提示字形，左侧封面/歌曲信息与播放控制，中间清晰歌词，
+            // 右侧进度/时钟/内嵌/菜单；全部文字与悬浮条、胶囊、Dock 同一套字号、字重与蓝白配色。
             float s = _scale;
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
-            float rev = Math.Max(0.45f, Math.Min(1f, _reveal));
+            bool has = sn.HasSession;
+            bool playing = has && sn.Playing;
             RectangleF full = new RectangleF(0, 0, W, H);
-
-            // v18.51：背景按配置绘制——玻璃半透明 / 全透明 / 自定义颜色与不透明度
+            float op = GlassOpacityFactor(cfg);
             string bgMode = TaskbarLyricsConfig.NormalizeBgMode(cfg.BgMode);
-            Color primary = GlassUi.Current.Primary;
-            Color ac = Accent;
-            if (bgMode == "glass")
+            DrawFloatingBarBackdrop(g, full, 0f, cfg, s, true);
+            if (bgMode != "transparent" && op > 0.001f)
             {
-                float glassOp = GlassOpacityFactor(cfg);
-                if (glassOp > 0.001f)
+                // 左侧专辑主色柔光，增强液态玻璃的通透层次（不遮挡文字）
+                GraphicsState gs0 = g.Save();
+                try
                 {
-                    int bgA = (int)(88 + 160 * rev);
-                    using (LinearGradientBrush b = new LinearGradientBrush(new PointF(0, 0), new PointF(W, H),
-                        Color.FromArgb(ScaleAlpha(Math.Min(252, bgA + 12), glassOp), 255, 255, 255),
-                        Tint(Color.FromArgb(ScaleAlpha(Math.Max(150, bgA - 26), glassOp), 255, 255, 255), primary, 0.18f)))
-                        g.FillRectangle(b, full);
-                    using (LinearGradientBrush ab = new LinearGradientBrush(new PointF(0, 0), new PointF(Math.Max(2f, W * 0.42f), H),
-                        A(ac, (int)Math.Round((28 + 20 * rev) * glassOp)), A(ac, 0)))
-                        g.FillRectangle(ab, 0, 0, Math.Max(2f, W * 0.42f), H);
-                    using (Pen border = new Pen(Color.FromArgb(ScaleAlpha(170, glassOp), 255, 255, 255), 1f))
-                        g.DrawLine(border, 0, 0.5f, W, 0.5f);
-                    using (Pen border2 = new Pen(Color.FromArgb(ScaleAlpha(50, glassOp), 30, 41, 59), 1f))
-                        g.DrawLine(border2, 0, H - 0.5f, W, H - 0.5f);
+                    g.SetClip(full, CombineMode.Intersect);
+                    float gw = Math.Max(220f * s, W * 0.30f);
+                    using (LinearGradientBrush glow = new LinearGradientBrush(new RectangleF(0, 0, gw, H),
+                        A(Accent, (int)Math.Round((_lightText ? 36 : 18) * op)), A(Accent, 0), 0f))
+                        g.FillRectangle(glow, 0, 0, gw, H);
                 }
-            }
-            else
-            {
-                DrawCardBackdrop(g, full, 0f, 0, cfg);
+                finally { g.Restore(gs0); }
             }
 
             float pad = 16f * s;
-            float coverSize = Math.Min(H - 14f * s, 46f * s);
-            float leftW = Math.Min(252f * s, W * 0.22f);
+            Font fTitle = _gdiCardTitle ?? _fTitle;
+            Font fSub = _gdiCardAux ?? _fArtist;
+            Font fMain = _gdiBarLyric ?? _fLyricMid;
+            Font fAux = _gdiBarAux ?? _fAux;
+            Font fClock = _gdiClock ?? _fClock;
+            Font fSmall = _gdiSmall ?? _fTiny;
+
+            // 左侧：封面 + 歌名/歌手
             float x = pad;
-            RectangleF coverR = new RectangleF(x, (H - coverSize) / 2f, coverSize, coverSize);
+            float coverD = Math.Min(H - 14f * s, 34f * s);
+            if (coverD < 18f * s) coverD = Math.Max(12f * s, H - 8f * s);
             if (cfg.ShowCover)
             {
-                DrawCover(g, coverR, Math.Max(6f, coverSize * 0.24f), true);
-                if (sn.HasSession) AddHit("open", coverR);
-                x = coverR.Right + 11f * s;
+                RectangleF cr = new RectangleF(x, (H - coverD) / 2f, coverD, coverD);
+                if (has) DrawCover(g, cr, coverD * 0.28f, true);
+                else DrawIdleMusicBadge(g, cr, 1f, s);
+                if (has) AddHit("open", cr);
+                x = cr.Right + 10f * s;
             }
-            if (cfg.ShowInfo && sn.HasSession)
+            else
             {
-                float tx = x;
-                float tw = Math.Max(40f, pad + leftW - tx);
-                DrawText(g, sn.Title ?? "", _fTitle, CardStrong(), new RectangleF(tx, H * 0.19f, tw, H * 0.32f), StringAlignment.Near, true);
-                string sub = string.IsNullOrEmpty(sn.Artist) ? (string.IsNullOrEmpty(sn.LyricsAppName) ? "正在播放" : sn.LyricsAppName) : sn.Artist;
-                DrawText(g, sub, _fArtist, CardSub(), new RectangleF(tx, H * 0.50f, tw, H * 0.25f), StringAlignment.Near, true);
-                AddHit("open", new RectangleF(tx - 4f * s, H * 0.12f, tw + 6f * s, H * 0.76f));
+                DrawFloatingBarEqIcon(g, new RectangleF(x + 2f * s, (H - 18f * s) / 2f, 20f * s, 18f * s), CardPlayed());
+                x += 28f * s;
+            }
+            if (cfg.ShowInfo && has)
+            {
+                float infoW = Math.Min(210f * s, W * 0.18f);
+                string title = string.IsNullOrEmpty(sn.Title) ? "未知歌曲" : sn.Title;
+                string artist = string.IsNullOrEmpty(sn.Artist) ? (string.IsNullOrEmpty(sn.LyricsAppName) ? "正在播放" : sn.LyricsAppName) : sn.Artist;
+                DrawGdiCardText(g, title, fTitle, CardStrong(), new RectangleF(x, 1.5f * s, infoW, 22f * s), StringAlignment.Near, s, _lightText ? 150 : 0, true);
+                DrawGdiCardText(g, artist, fSub, CardSub(), new RectangleF(x, 23.5f * s, infoW, 19f * s), StringAlignment.Near, s, _lightText ? 90 : 0, true);
+                AddHit("open", new RectangleF(x - 4f * s, 2f * s, infoW + 8f * s, H - 4f * s));
+                x += infoW + 8f * s;
             }
 
-            // 控件与进度区域
-            float ctrlSize = Math.Min(38f * s, H - 12f * s);
-            float ctrlX = pad + leftW + 12f * s;
-            float cy = (H - ctrlSize) / 2f;
-            RectangleF prevR = new RectangleF(ctrlX, cy, ctrlSize, ctrlSize);
-            RectangleF playR = new RectangleF(ctrlX + ctrlSize + 4f * s, cy, ctrlSize, ctrlSize);
-            RectangleF nextR = new RectangleF(ctrlX + (ctrlSize + 4f * s) * 2f, cy, ctrlSize, ctrlSize);
-            Color ctrlC = CardIcon(238);
-            Color ctrlOff = _lightText ? Color.FromArgb(110, 226, 232, 240) : Color.FromArgb(90, 100, 116, 139);
-            bool has = sn.HasSession;
-            DrawPrevIcon(g, prevR, has ? ctrlC : ctrlOff);
-            Color playBase = CardPlayed();
-            using (SolidBrush pb = new SolidBrush(A(playBase, has ? 235 : 150)))
-                g.FillEllipse(pb, playR.X + 1.5f * s, playR.Y + 1.5f * s, playR.Width - 3f * s, playR.Height - 3f * s);
-            DrawPlayPause(g, playR, has && sn.Playing, Color.White, s);
-            DrawNextIcon(g, nextR, has ? ctrlC : ctrlOff);
+            // 播放控制：上一首 / 播放暂停 / 下一首
+            float ctrl = Math.Min(28f * s, H - 12f * s);
+            float playD = Math.Min(30f * s, H - 10f * s);
+            float gapC = 3f * s;
+            float ctrlX = x + 2f * s;
+            RectangleF prevR = new RectangleF(ctrlX, (H - ctrl) / 2f, ctrl, ctrl);
+            RectangleF playR = new RectangleF(prevR.Right + gapC, (H - playD) / 2f, playD, playD);
+            RectangleF nextR = new RectangleF(playR.Right + gapC, (H - ctrl) / 2f, ctrl, ctrl);
+            Color cOff = _lightText ? Color.FromArgb(104, 226, 232, 240) : Color.FromArgb(95, 100, 116, 139);
+            DrawHoverPillBg(g, prevR, "prev", -1f, s);
+            DrawHoverPillBg(g, nextR, "next", -1f, s);
+            DrawPrevIcon(g, prevR, has ? CardIcon(238) : cOff);
+            bool playHover = _hoverKey == "play" || _pressedKey == "play";
+            Color playBase = has ? CardPlayed() : cOff;
+            int playAlpha = has ? (playHover ? 252 : 234) : 78;
+            using (SolidBrush pb = new SolidBrush(A(playBase, playAlpha)))
+                g.FillEllipse(pb, playR.X + 1.2f * s, playR.Y + 1.2f * s, playR.Width - 2.4f * s, playR.Height - 2.4f * s);
+            using (Pen pr = new Pen(Color.FromArgb(has ? (playHover ? 130 : 78) : 36, 255, 255, 255), 1f))
+                g.DrawEllipse(pr, playR.X + 1.4f * s, playR.Y + 1.4f * s, playR.Width - 2.8f * s, playR.Height - 2.8f * s);
+            DrawPlayPause(g, playR, playing, Color.White, s);
+            DrawNextIcon(g, nextR, has ? CardIcon(238) : cOff);
             if (has)
             {
                 AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR);
             }
+            x = nextR.Right + 16f * s;
+            using (Pen sepL = new Pen(_lightText ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(28, 15, 23, 42), 1f))
+                g.DrawLine(sepL, x - 8f * s, H * 0.24f, x - 8f * s, H * 0.76f);
 
-            float progX = nextR.Right + 14f * s;
-            float progW = Math.Min(210f * s, W * 0.11f);
-            if (progX + progW > W * 0.45f) progW = Math.Max(60f * s, W * 0.45f - progX);
-            if (progW > 80f * s)
-            {
-                RectangleF progR = new RectangleF(progX, H * 0.36f, progW, H * 0.28f);
-                DrawProgressBar(g, progR, sn, s, true);
-            }
-
-            // 右侧：返回内嵌 / 菜单 / 时钟
-            float rightEdge = W - pad;
-            using (StringFormat cf = Sf(StringAlignment.Far, false))
-            {
-                DateTime now = DateTime.Now;
-                using (SolidBrush cb = new SolidBrush(CardStrong()))
-                    g.DrawString(now.ToString("HH:mm"), _fClock, cb, new RectangleF(rightEdge - 92f * s, H * 0.16f, 92f * s, H * 0.42f), cf);
-                using (SolidBrush db = new SolidBrush(CardSub()))
-                    g.DrawString(now.ToString("M月d日 ddd"), _fTiny, db, new RectangleF(rightEdge - 110f * s, H * 0.46f, 110f * s, H * 0.44f), cf);
-            }
-            float clockLeft = rightEdge - 112f * s;
-            // 内嵌按钮
-            RectangleF embedR = new RectangleF(clockLeft - 66f * s, (H - 26f * s) / 2f, 54f * s, 26f * s);
+            // 右侧：菜单 / 内嵌 / 进度 / 时钟
+            float right = W - pad;
+            DateTime now = DateTime.Now;
+            float clockW = Math.Max(96f * s, Math.Min(112f * s, W * 0.075f));
+            DrawGdiCardText(g, now.ToString("HH:mm"), fClock, CardStrong(), new RectangleF(right - clockW, 2f * s, clockW, 24f * s), StringAlignment.Far, s, _lightText ? 150 : 0, false);
+            DrawGdiCardText(g, now.ToString("M月d日 ddd"), fSmall, CardSub(), new RectangleF(right - Math.Max(clockW, 110f * s), 25f * s, Math.Max(clockW, 110f * s), 17f * s), StringAlignment.Far, s, _lightText ? 85 : 0, false);
+            float clockLeft = right - clockW;
+            float embedW = 54f * s, embedH = 26f * s;
+            RectangleF embedR = new RectangleF(clockLeft - 12f * s - embedW, (H - embedH) / 2f, embedW, embedH);
             DrawPillButton(g, embedR, "内嵌", "embed", false, s);
-            RectangleF menuR = new RectangleF(embedR.X - 34f * s, (H - 28f * s) / 2f, 28f * s, 28f * s);
-            using (SolidBrush mb = new SolidBrush(Color.FromArgb(_hoverKey == "menu" ? (_lightText ? 70 : 40) : 0, _lightText ? 255 : 51, _lightText ? 255 : 65, _lightText ? 255 : 85)))
-                g.FillEllipse(mb, menuR.X, menuR.Y, menuR.Width, menuR.Height);
+            RectangleF menuR = new RectangleF(embedR.X - 8f * s - 28f * s, (H - 28f * s) / 2f, 28f * s, 28f * s);
+            DrawHoverPillBg(g, menuR, "menu", -1f, s);
             DrawMenuDots(g, menuR, CardIcon(230));
             AddHit("menu", menuR);
 
-            // 居中歌词
-            float lyricLeft = progX + progW + 20f * s;
-            float lyricRight = menuR.X - 12f * s;
-            if (lyricLeft < pad + leftW + ctrlSize * 3 + 20f * s) lyricLeft = pad + leftW + ctrlSize * 3 + 20f * s;
-            if (lyricRight - lyricLeft < 120f * s)
+            float progW = Math.Max(90f * s, Math.Min(180f * s, W * 0.085f));
+            float progX = menuR.X - 12f * s - progW;
+            if (has && progX > x + 80f * s)
             {
-                lyricLeft = W * 0.34f;
-                lyricRight = clockLeft - 12f * s;
-            }
-            RectangleF lyricRect = new RectangleF(lyricLeft, 0, Math.Max(60f, lyricRight - lyricLeft), H);
-            if (!has)
-            {
-                DrawText(g, view.StateText + " · 打开音乐软件即可显示歌词", _fArtist, CardSub(), lyricRect, StringAlignment.Center, true);
-            }
-            else if (view.HasLine || view.IsIntro || (view.HasDoc && view.Index < 0))
-            {
-                bool showAux = cfg.ShowAux && !string.IsNullOrEmpty(view.Aux);
-                if (view.HasLine || view.IsIntro)
+                RectangleF progR = new RectangleF(progX, 12f * s, progW, 8f * s);
+                DrawProgressBar(g, progR, sn, s, false);
+                long dur = sn.DurationMs > 0 ? sn.DurationMs : 0;
+                if (dur > 0)
                 {
-                    RectangleF curR = showAux ? new RectangleF(lyricRect.X, H * 0.12f, lyricRect.Width, H * 0.43f) : new RectangleF(lyricRect.X, H * 0.10f, lyricRect.Width, H * 0.72f);
-                    DrawLyricFill(g, view.Text, _fLyricMid, curR, view.Progress, view.ScrollProgress, CardPlayed(), CardRest(), StringAlignment.Center, s, false, cfg.Effects && view.HasLine);
-                    if (showAux)
-                        DrawScrollingText(g, view.Aux, _fAux, CardAux(), new RectangleF(lyricRect.X, H * 0.56f, lyricRect.Width, H * 0.24f), StringAlignment.Center, s);
-                }
-                else
-                {
-                    DrawText(g, view.StateText ?? "正在匹配歌词…", _fArtist, CardSub(), lyricRect, StringAlignment.Center, true);
+                    bool seeking = _seekDrag && _seekPreviewMs >= 0;
+                    long nowMs = seeking ? _seekPreviewMs : CurrentPositionMs();
+                    string ts = FormatTime(nowMs) + " / " + FormatTime(dur);
+                    DrawGdiCardText(g, ts, fSmall, CardSub(), new RectangleF(progX, 24f * s, progW, 16f * s), StringAlignment.Center, s, _lightText ? 85 : 0, true);
                 }
             }
-            else
-            {
-                string msg = view.StateText == "未找到匹配歌词" ? "未找到匹配歌词 · 右键重新匹配" : (view.StateText ?? "正在匹配歌词…");
-                DrawText(g, msg, _fArtist, CardSub(), lyricRect, StringAlignment.Center, true);
-            }
+            float lyricRight = has ? progX - 14f * s : menuR.X - 16f * s;
+            if (lyricRight - x < 90f * s) lyricRight = menuR.X - 12f * s;
+            RectangleF lyricRect = new RectangleF(x, 0, Math.Max(40f, lyricRight - x), H);
+            DrawWideLyrics(g, cfg, view, lyricRect, s, fMain, fAux);
         }
 
         // ───────────────────────── 模式 3：顶部/底部 Dock 栏 ─────────────────────────
 
         private void DrawDock(Graphics g, int W, int H, TaskbarLyricsConfig cfg, LyricView view)
         {
+            // v18.69 重做：与悬浮歌词条/沉浸任务栏统一为深色烟熏液态玻璃 + GDI 提示字形 + 亮蓝/纯白逐字歌词，
+            // 顶部/底部停靠均尊重歌词对齐、封面/信息/翻译/逐字等全部设置与不透明度。
             float s = _scale;
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
+            bool has = sn.HasSession;
+            bool playing = has && sn.Playing;
             RectangleF full = new RectangleF(0, 0, W, H);
             bool top = cfg.DockPosition == "top";
-            Color primary = GlassUi.Current.Primary;
+            float op = GlassOpacityFactor(cfg);
             string bgMode = TaskbarLyricsConfig.NormalizeBgMode(cfg.BgMode);
-            if (bgMode == "glass")
+            DrawFloatingBarBackdrop(g, full, 0f, cfg, s, true);
+            if (bgMode != "transparent" && op > 0.001f)
             {
-                int bgA = 244;
-                using (LinearGradientBrush b = new LinearGradientBrush(new PointF(0, 0), new PointF(W, H),
-                    Color.FromArgb(bgA, 255, 255, 255), Tint(Color.FromArgb(bgA - 28, 255, 255, 255), primary, 0.17f)))
-                    g.FillRectangle(b, full);
-                using (Pen border = new Pen(Color.FromArgb(190, 255, 255, 255), 1.2f))
-                    g.DrawLine(border, 0, top ? H - 1f : 1.2f, W, top ? H - 1f : 1.2f);
-                using (Pen edge = new Pen(Color.FromArgb(55, 30, 41, 59), 1f))
-                    g.DrawLine(edge, 0, top ? H - 0.5f : H - 0.6f, W, top ? H - 0.5f : H - 0.6f);
-            }
-            else
-            {
-                DrawCardBackdrop(g, full, 0f, 0, cfg);
+                GraphicsState gs0 = g.Save();
+                try
+                {
+                    g.SetClip(full, CombineMode.Intersect);
+                    float gw = Math.Max(220f * s, W * 0.28f);
+                    using (LinearGradientBrush glow = new LinearGradientBrush(new RectangleF(0, 0, gw, H),
+                        A(Accent, (int)Math.Round((_lightText ? 34 : 16) * op)), A(Accent, 0), 0f))
+                        g.FillRectangle(glow, 0, 0, gw, H);
+                }
+                finally { g.Restore(gs0); }
+                using (Pen edge = new Pen(Color.FromArgb((int)Math.Round(88 * op), Accent), 1f))
+                    g.DrawLine(edge, 0, top ? H - 1f : 0.5f, W, top ? H - 1f : 0.5f);
             }
 
             float pad = 16f * s;
+            Font fTitle = _gdiCardTitle ?? _fTitle;
+            Font fSub = _gdiCardAux ?? _fArtist;
+            Font fMain = _gdiBarLyric ?? _fLyricMid;
+            Font fAux = _gdiBarAux ?? _fAux;
+            Font fClock = _gdiClock ?? _fClock;
+            Font fSmall = _gdiSmall ?? _fTiny;
+
             float x = pad;
-            float coverSize = Math.Min(H - 12f * s, 36f * s);
+            float coverD = Math.Min(H - 14f * s, 34f * s);
+            if (coverD < 18f * s) coverD = Math.Max(12f * s, H - 8f * s);
             if (cfg.ShowCover)
             {
-                RectangleF cr = new RectangleF(x, (H - coverSize) / 2f, coverSize, coverSize);
-                DrawCover(g, cr, Math.Max(5f, coverSize * 0.23f), true);
-                if (sn.HasSession) AddHit("open", cr);
-                x = cr.Right + 9f * s;
-            }
-            float infoW = Math.Min(148f * s, W * 0.14f);
-            if (cfg.ShowInfo && sn.HasSession)
-            {
-                DrawText(g, sn.Title ?? "", _fTitle, CardStrong(), new RectangleF(x, H * 0.18f, infoW, H * 0.34f), StringAlignment.Near, true);
-                string sub = string.IsNullOrEmpty(sn.Artist) ? "正在播放" : sn.Artist;
-                DrawText(g, sub, _fArtist, CardSub(), new RectangleF(x, H * 0.52f, infoW, H * 0.27f), StringAlignment.Near, true);
-                AddHit("open", new RectangleF(x - 4f * s, H * 0.1f, infoW + 6f * s, H * 0.8f));
-            }
-            x += infoW + 12f * s;
-
-            // 控制按钮
-            float ctrl = Math.Min(32f * s, H - 12f * s);
-            float cy = (H - ctrl) / 2f;
-            RectangleF prevR = new RectangleF(x, cy, ctrl, ctrl);
-            RectangleF playR = new RectangleF(x + ctrl + 2f * s, cy, ctrl, ctrl);
-            RectangleF nextR = new RectangleF(x + (ctrl + 2f * s) * 2f, cy, ctrl, ctrl);
-            bool has = sn.HasSession;
-            Color cc = CardIcon(238);
-            Color cOff = _lightText ? Color.FromArgb(110, 226, 232, 240) : Color.FromArgb(90, 100, 116, 139);
-            DrawPrevIcon(g, prevR, has ? cc : cOff);
-            Color playBase = CardPlayed();
-            using (SolidBrush pb = new SolidBrush(A(playBase, has ? 230 : 140)))
-                g.FillEllipse(pb, playR.X + 1f * s, playR.Y + 1f * s, playR.Width - 2f * s, playR.Height - 2f * s);
-            DrawPlayPause(g, playR, has && sn.Playing, Color.White, s);
-            DrawNextIcon(g, nextR, has ? cc : cOff);
-            if (has) { AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR); }
-            x = nextR.Right + 14f * s;
-
-            // 右侧：时钟 / 内嵌 / 菜单 / 进度
-            float right = W - pad;
-            using (StringFormat cf = Sf(StringAlignment.Far, false))
-            {
-                using (SolidBrush cb = new SolidBrush(CardStrong()))
-                    g.DrawString(DateTime.Now.ToString("HH:mm"), _fClock, cb, new RectangleF(right - 76f * s, 0, 76f * s, H), cf);
-            }
-            float clockLeft = right - 84f * s;
-            RectangleF embedR = new RectangleF(clockLeft - 62f * s, (H - 26f * s) / 2f, 54f * s, 26f * s);
-            DrawPillButton(g, embedR, "内嵌", "embed", false, s);
-            RectangleF menuR = new RectangleF(embedR.X - 32f * s, (H - 28f * s) / 2f, 28f * s, 28f * s);
-            DrawMenuDots(g, menuR, CardIcon(230));
-            AddHit("menu", menuR);
-            float progX = menuR.X - Math.Min(190f * s, W * 0.11f) - 12f * s;
-            float progW = Math.Max(60f * s, Math.Min(190f * s, W * 0.11f));
-            if (has && progX > x + 40f * s)
-            {
-                RectangleF progR = new RectangleF(progX, H * 0.30f, progW, H * 0.30f);
-                DrawProgressBar(g, progR, sn, s, true);
-            }
-            float lyricLeft = x;
-            float lyricRight = has ? progX - 18f * s : embedR.X - 16f * s;
-            if (lyricRight - lyricLeft < 120f * s)
-            {
-                lyricLeft = Math.Max(pad, W * 0.36f);
-                lyricRight = embedR.X - 14f * s;
-            }
-            RectangleF lyricRect = new RectangleF(lyricLeft, 0, Math.Max(60f, lyricRight - lyricLeft), H);
-            if (!has)
-            {
-                DrawText(g, view.StateText + " · 打开音乐软件即可显示歌词", _fArtist, CardSub(), lyricRect, StringAlignment.Center, true);
-                return;
-            }
-            if (view.HasLine || view.IsIntro)
-            {
-                bool showAux = cfg.ShowAux && !string.IsNullOrEmpty(view.Aux);
-                RectangleF curR = showAux ? new RectangleF(lyricRect.X, H * 0.12f, lyricRect.Width, H * 0.44f) : new RectangleF(lyricRect.X, H * 0.10f, lyricRect.Width, H * 0.76f);
-                DrawLyricFill(g, view.Text, _fLyricMid, curR, view.Progress, view.ScrollProgress, CardPlayed(), CardRest(), StringAlignment.Center, s, false, cfg.Effects && view.HasLine);
-                if (showAux)
-                    DrawScrollingText(g, view.Aux, _fAux, CardAux(), new RectangleF(lyricRect.X, H * 0.57f, lyricRect.Width, H * 0.25f), StringAlignment.Center, s);
+                RectangleF cr = new RectangleF(x, (H - coverD) / 2f, coverD, coverD);
+                if (has) DrawCover(g, cr, coverD * 0.28f, true);
+                else DrawIdleMusicBadge(g, cr, 1f, s);
+                if (has) AddHit("open", cr);
+                x = cr.Right + 10f * s;
             }
             else
             {
-                string msg = view.StateText == "未找到匹配歌词" ? "未找到匹配歌词 · 右键重新匹配" : (view.StateText ?? "正在匹配歌词…");
-                DrawText(g, msg, _fArtist, CardSub(), lyricRect, StringAlignment.Center, true);
+                DrawFloatingBarEqIcon(g, new RectangleF(x + 2f * s, (H - 18f * s) / 2f, 20f * s, 18f * s), CardPlayed());
+                x += 28f * s;
             }
+            if (cfg.ShowInfo && has)
+            {
+                float infoW = Math.Min(160f * s, W * 0.13f);
+                string title = string.IsNullOrEmpty(sn.Title) ? "未知歌曲" : sn.Title;
+                string artist = string.IsNullOrEmpty(sn.Artist) ? (string.IsNullOrEmpty(sn.LyricsAppName) ? "正在播放" : sn.LyricsAppName) : sn.Artist;
+                DrawGdiCardText(g, title, fTitle, CardStrong(), new RectangleF(x, 1.5f * s, infoW, 22f * s), StringAlignment.Near, s, _lightText ? 150 : 0, true);
+                DrawGdiCardText(g, artist, fSub, CardSub(), new RectangleF(x, 23.5f * s, infoW, 19f * s), StringAlignment.Near, s, _lightText ? 90 : 0, true);
+                AddHit("open", new RectangleF(x - 4f * s, 2f * s, infoW + 8f * s, H - 4f * s));
+                x += infoW + 8f * s;
+            }
+
+            // 控制按钮
+            float ctrl = Math.Min(28f * s, H - 12f * s);
+            float playD = Math.Min(30f * s, H - 10f * s);
+            float gapC = 3f * s;
+            float ctrlX = x + 2f * s;
+            RectangleF prevR = new RectangleF(ctrlX, (H - ctrl) / 2f, ctrl, ctrl);
+            RectangleF playR = new RectangleF(prevR.Right + gapC, (H - playD) / 2f, playD, playD);
+            RectangleF nextR = new RectangleF(playR.Right + gapC, (H - ctrl) / 2f, ctrl, ctrl);
+            Color cOff = _lightText ? Color.FromArgb(104, 226, 232, 240) : Color.FromArgb(95, 100, 116, 139);
+            DrawHoverPillBg(g, prevR, "prev", -1f, s);
+            DrawHoverPillBg(g, nextR, "next", -1f, s);
+            DrawPrevIcon(g, prevR, has ? CardIcon(238) : cOff);
+            bool playHover = _hoverKey == "play" || _pressedKey == "play";
+            Color playBase = has ? CardPlayed() : cOff;
+            int playAlpha = has ? (playHover ? 252 : 234) : 78;
+            using (SolidBrush pb = new SolidBrush(A(playBase, playAlpha)))
+                g.FillEllipse(pb, playR.X + 1.2f * s, playR.Y + 1.2f * s, playR.Width - 2.4f * s, playR.Height - 2.4f * s);
+            using (Pen pr = new Pen(Color.FromArgb(has ? (playHover ? 130 : 78) : 36, 255, 255, 255), 1f))
+                g.DrawEllipse(pr, playR.X + 1.4f * s, playR.Y + 1.4f * s, playR.Width - 2.8f * s, playR.Height - 2.8f * s);
+            DrawPlayPause(g, playR, playing, Color.White, s);
+            DrawNextIcon(g, nextR, has ? CardIcon(238) : cOff);
+            if (has) { AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR); }
+            x = nextR.Right + 16f * s;
+            using (Pen sepL = new Pen(_lightText ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(28, 15, 23, 42), 1f))
+                g.DrawLine(sepL, x - 8f * s, H * 0.24f, x - 8f * s, H * 0.76f);
+
+            // 右侧：时钟 / 内嵌 / 菜单 / 进度
+            float right = W - pad;
+            float clockW = 84f * s;
+            DrawGdiCardText(g, DateTime.Now.ToString("HH:mm"), fClock, CardStrong(), new RectangleF(right - clockW, 0f, clockW, H), StringAlignment.Far, s, _lightText ? 150 : 0, false);
+            float clockLeft = right - clockW;
+            float embedW = 54f * s, embedH = 26f * s;
+            RectangleF embedR = new RectangleF(clockLeft - 12f * s - embedW, (H - embedH) / 2f, embedW, embedH);
+            DrawPillButton(g, embedR, "内嵌", "embed", false, s);
+            RectangleF menuR = new RectangleF(embedR.X - 8f * s - 28f * s, (H - 28f * s) / 2f, 28f * s, 28f * s);
+            DrawHoverPillBg(g, menuR, "menu", -1f, s);
+            DrawMenuDots(g, menuR, CardIcon(230));
+            AddHit("menu", menuR);
+
+            float progW = Math.Max(90f * s, Math.Min(190f * s, W * 0.10f));
+            float progX = menuR.X - 12f * s - progW;
+            bool progShown = has && progX > x + 80f * s;
+            if (progShown)
+            {
+                RectangleF progR = new RectangleF(progX, 12f * s, progW, 8f * s);
+                DrawProgressBar(g, progR, sn, s, false);
+                long dur = sn.DurationMs > 0 ? sn.DurationMs : 0;
+                if (dur > 0)
+                {
+                    bool seeking = _seekDrag && _seekPreviewMs >= 0;
+                    long nowMs = seeking ? _seekPreviewMs : CurrentPositionMs();
+                    string ts = FormatTime(nowMs) + " / " + FormatTime(dur);
+                    DrawGdiCardText(g, ts, fSmall, CardSub(), new RectangleF(progX, 24f * s, progW, 16f * s), StringAlignment.Center, s, _lightText ? 85 : 0, true);
+                }
+            }
+            float lyricRight = progShown ? progX - 14f * s : menuR.X - 16f * s;
+            if (lyricRight - x < 90f * s) lyricRight = menuR.X - 12f * s;
+            RectangleF lyricRect = new RectangleF(x, 0, Math.Max(40f, lyricRight - x), H);
+            DrawWideLyrics(g, cfg, view, lyricRect, s, fMain, fAux);
         }
 
         // ───────────────────────── 模式 4：悬浮歌词（三样式） ─────────────────────────
@@ -2934,117 +3179,437 @@ namespace PeripheralBattery
             return StringAlignment.Center;
         }
 
-        private void DrawFloatingBar(Graphics g, int W, int H, TaskbarLyricsConfig cfg, LyricView view)
+        /// <summary>
+        /// v18.69：沉浸任务栏 / Dock / 胶囊共用的 GDI 清晰歌词块。
+        /// 主歌词 17px 半粗逐字高亮（已唱亮蓝 #60AAFF、未唱纯白），辅助行 12px 按节拍滚动；尊重歌词对齐、显示翻译/下一句与逐字填充设置。
+        /// </summary>
+        private void DrawWideLyrics(Graphics g, TaskbarLyricsConfig cfg, LyricView view, RectangleF rect, float s, Font fMain, Font fAux)
         {
-            float s = _scale;
+            if (rect.Width < 12f || rect.Height < 10f) return;
+            if (cfg == null) cfg = new TaskbarLyricsConfig();
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
-            bool showPlate = _mouseIn || _hoverKey.Length > 0 || _dragging || _pressedKey.Length > 0;
-            if (showPlate)
-                DrawCardBackdrop(g, new RectangleF(0, 0, W, H), 22f * s, 135, cfg);
-
+            bool has = sn.HasSession;
+            Font mainF = fMain ?? _fLyricMid;
+            Font auxF = fAux ?? _fAux;
             StringAlignment al = AlignToSf(cfg.Align);
-            float pad = 30f * s;
-            // 悬停时右侧显示上一首 / 播放 / 下一首
-            float rightReserve = showPlate && sn.HasSession ? 118f * s : pad;
-            RectangleF area = new RectangleF(pad, 0, Math.Max(80f, W - pad - rightReserve), H);
-            if (!sn.HasSession)
+            int mainShadow = _lightText ? 150 : 0;
+            if (!has)
             {
-                DrawText(g, view.StateText + " · 打开音乐软件即可显示歌词", _fLyricMid, CardSub(), new RectangleF(pad, 0, W - pad * 2, H), StringAlignment.Center, true);
+                string m1 = string.IsNullOrEmpty(view.StateText) ? "暂无播放" : view.StateText;
+                string m2 = "打开音乐软件即可显示歌词";
+                if (cfg.ShowAux)
+                {
+                    DrawGdiCardText(g, m1, mainF, CardStrong(), new RectangleF(rect.X, rect.Y + 1.5f * s, rect.Width, 23f * s), al, s, mainShadow, true);
+                    DrawGdiCardText(g, m2, auxF, CardAux(), new RectangleF(rect.X, rect.Y + 24.5f * s, rect.Width, 17f * s), al, s, _lightText ? 90 : 0, true);
+                }
+                else
+                {
+                    DrawGdiCardText(g, m1 + " · " + m2, mainF, CardStrong(), rect, al, s, mainShadow, true);
+                }
+                return;
             }
-            else if (view.HasLine || view.IsIntro)
+            if (view.HasLine || view.IsIntro)
             {
                 bool showAux = cfg.ShowAux && !string.IsNullOrEmpty(view.Aux);
-                RectangleF curR = showAux ? new RectangleF(area.X, H * 0.10f, area.Width, H * 0.50f) : new RectangleF(area.X, H * 0.08f, area.Width, H * 0.84f);
                 Color played = CardPlayed();
-                Color rest = _lightText ? Color.FromArgb(238, 255, 255, 255) : Color.FromArgb(235, 30, 41, 59);
-                DrawLyricFill(g, view.Text, _fLyricBig, curR, view.Progress, view.ScrollProgress, played, rest, al, s, true, cfg.Effects && view.HasLine);
+                Color playedEnd = Tint(played, Color.White, 0.24f);
+                Color rest = _lightText ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 15, 23, 42);
+                Color auxCol = _lightText ? Color.FromArgb(226, 226, 232, 240) : Color.FromArgb(215, 51, 65, 85);
+                bool shadow = _lightText;
+                float scroll = cfg.SimulateChar ? view.ScrollProgress : 0f;
                 if (showAux)
-                    DrawText(g, view.Aux, _fAux, CardAux(), new RectangleF(area.X, H * 0.62f, area.Width, H * 0.25f), al, true);
+                {
+                    float top = rect.Height <= 50f * s ? rect.Y + 1.5f * s : rect.Y + Math.Max(1.5f * s, (rect.Height - 40f * s) / 2f);
+                    DrawGdiCardLyricFill(g, view.Text ?? "", mainF, new RectangleF(rect.X, top, rect.Width, 23f * s),
+                        view.Progress, scroll, played, playedEnd, rest, al, s, shadow);
+                    DrawGdiBarScrollingText(g, view.Aux ?? "", auxF, auxCol, new RectangleF(rect.X, top + 23f * s, rect.Width, 17f * s), al, s, shadow ? 95 : 0);
+                }
+                else
+                {
+                    DrawGdiCardLyricFill(g, view.Text ?? "", mainF, rect,
+                        view.Progress, scroll, played, playedEnd, rest, al, s, shadow);
+                }
             }
             else
             {
                 string msg = view.StateText == "未找到匹配歌词" ? "未找到匹配歌词 · 右键重新匹配" : (view.StateText ?? "正在匹配歌词…");
-                DrawText(g, msg, _fLyricMid, CardSub(), new RectangleF(pad, 0, W - pad * 2, H), StringAlignment.Center, true);
+                DrawGdiCardText(g, msg, auxF, CardSub(), rect, al, s, _lightText ? 110 : 0, true);
             }
-            if (showPlate && sn.HasSession)
+        }
+
+        private void DrawFloatingBar(Graphics g, int W, int H, TaskbarLyricsConfig cfg, LyricView view)
+        {
+            float s = _scale;
+            TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
+            bool has = sn.HasSession;
+            bool showCtrl = _mouseIn || _hoverKey.Length > 0 || _dragging || _pressedKey.Length > 0;
+            Font fMain = _gdiBarLyric ?? _fLyricMid;
+            Font fAux = _gdiBarAux ?? _fAux;
+            float radius = H / 2f;
+
+            // 透明/0% 不透明度时玻璃底完全不画，分层窗口透明像素会让鼠标逐像素穿透到任务栏，导致整条歌词条收不到悬停/点击；
+            // 先铺一层 alpha=1 的不可见命中底，保证任何不透明度下整条胶囊都可悬停、点击、拖动。
+            EnsureBarHitSurface(g, W, H, radius, cfg);
+            // 整条深/浅色液态玻璃胶囊底（不只在悬停时出现）：默认深色烟熏玻璃 + 冷白/亮蓝字，自动适配明暗壁纸
+            DrawFloatingBarBackdrop(g, new RectangleF(0, 0, W, H), radius, cfg, s, false);
+
+            float padL = 10f * s, padR = 12f * s;
+            float x = padL;
+            float badge = Math.Min(H - 12f * s, 32f * s);
+            if (badge < 18f * s) badge = Math.Max(12f * s, H - 8f * s);
+            RectangleF br = new RectangleF(x, (H - badge) / 2f, badge, badge);
+            if (cfg.ShowCover && has)
             {
-                float ctrl = 30f * s;
+                DrawCover(g, br, badge * 0.30f, true);
+                AddHit("open", br);
+                x = br.Right + 10f * s;
+            }
+            else
+            {
+                DrawFloatingBarEqIcon(g, new RectangleF(x + 2f * s, (H - 16f * s) / 2f, 18f * s, 16f * s), CardPlayed());
+                x += 24f * s;
+            }
+
+            // 歌词占满胶囊剩余宽度；悬停时右侧控件浮层覆盖显示（不挤压文字、不抖动）
+            float lyricR = W - padR;
+            float lyricW = Math.Max(20f, lyricR - x);
+            StringAlignment al = AlignToSf(cfg.Align);
+
+            if (!has)
+            {
+                string m1 = string.IsNullOrEmpty(view.StateText) ? "暂无播放" : view.StateText;
+                string m2 = "打开音乐软件即可显示歌词";
+                if (cfg.ShowAux)
+                {
+                    DrawGdiCardText(g, m1, fMain, CardStrong(), new RectangleF(x, 1.5f * s, lyricW, 23f * s), al, s, _lightText ? 150 : 0, true);
+                    DrawGdiCardText(g, m2, fAux, CardAux(), new RectangleF(x, 24.5f * s, lyricW, 16.5f * s), al, s, _lightText ? 90 : 0, true);
+                }
+                else
+                {
+                    DrawGdiCardText(g, m1 + " · " + m2, fMain, CardStrong(), new RectangleF(x, 0, lyricW, H), al, s, _lightText ? 150 : 0, true);
+                }
+            }
+            else if (view.HasLine || view.IsIntro)
+            {
+                bool showAux = cfg.ShowAux && !string.IsNullOrEmpty(view.Aux);
+                Color played = CardPlayed();
+                Color playedEnd = Tint(played, Color.White, 0.24f);
+                Color rest = _lightText ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 15, 23, 42);
+                Color auxCol = _lightText ? Color.FromArgb(226, 226, 232, 240) : Color.FromArgb(215, 51, 65, 85);
+                bool shadow = _lightText;
+                if (showAux)
+                {
+                    DrawGdiCardLyricFill(g, view.Text ?? "", fMain, new RectangleF(x, 1.5f * s, lyricW, 23f * s),
+                        view.Progress, view.ScrollProgress, played, playedEnd, rest, al, s, shadow);
+                    DrawGdiBarScrollingText(g, view.Aux ?? "", fAux, auxCol, new RectangleF(x, 24.5f * s, lyricW, 16.5f * s), al, s, shadow ? 95 : 0);
+                }
+                else
+                {
+                    DrawGdiCardLyricFill(g, view.Text ?? "", fMain, new RectangleF(x, 0, lyricW, H),
+                        view.Progress, view.ScrollProgress, played, playedEnd, rest, al, s, shadow);
+                }
+            }
+            else
+            {
+                string msg = view.StateText == "未找到匹配歌词" ? "未找到匹配歌词 · 右键重新匹配" : (view.StateText ?? "正在匹配歌词…");
+                DrawGdiCardText(g, msg, fMain, CardSub(), new RectangleF(x, 0, lyricW, H), al, s, _lightText ? 110 : 0, true);
+            }
+
+            if (showCtrl && has)
+            {
+                float ctrl = 24f * s, gap = 2f * s;
                 float cy = (H - ctrl) / 2f;
-                float bx = W - pad - ctrl * 3f - 8f * s;
+                float bx = W - padR - (ctrl * 3f + gap * 2f);
+                // 悬停控件区加一小段同色系玻璃遮罩，避免预览图标叠在歌词文字上显乱
+                RectangleF scrimR = new RectangleF(bx - 10f * s, 2f * s, W - bx + 10f * s - 3f * s, H - 4f * s);
+                Color sc1 = _lightText ? Color.FromArgb(0, 18, 25, 40) : Color.FromArgb(0, 255, 255, 255);
+                Color sc2 = _lightText ? Color.FromArgb(238, 18, 25, 40) : Color.FromArgb(242, 255, 255, 255);
+                using (GraphicsPath sp = GlassUi.Round(scrimR, scrimR.Height / 2f))
+                using (LinearGradientBrush sb = new LinearGradientBrush(new PointF(scrimR.Left, scrimR.Top), new PointF(scrimR.Left + scrimR.Width, scrimR.Top), sc1, sc2))
+                    g.FillPath(sb, sp);
                 RectangleF prevR = new RectangleF(bx, cy, ctrl, ctrl);
-                RectangleF playR = new RectangleF(bx + ctrl + 4f * s, cy, ctrl, ctrl);
-                RectangleF nextR = new RectangleF(bx + (ctrl + 4f * s) * 2f, cy, ctrl, ctrl);
+                RectangleF playR = new RectangleF(bx + ctrl + gap, cy, ctrl, ctrl);
+                RectangleF nextR = new RectangleF(bx + (ctrl + gap) * 2f, cy, ctrl, ctrl);
                 Color cc = CardIcon(238);
                 DrawPrevIcon(g, prevR, cc);
-                using (SolidBrush pb = new SolidBrush(A(CardPlayed(), 235))) g.FillEllipse(pb, playR.X + 1f * s, playR.Y + 1f * s, playR.Width - 2f * s, playR.Height - 2f * s);
+                using (SolidBrush pb = new SolidBrush(A(CardPlayed(), 238))) g.FillEllipse(pb, playR.X + 1f * s, playR.Y + 1f * s, playR.Width - 2f * s, playR.Height - 2f * s);
                 DrawPlayPause(g, playR, sn.Playing, Color.White, s);
                 DrawNextIcon(g, nextR, cc);
                 AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR);
             }
+
+            // v18.72：底缘细线改为歌曲播放进度条（轨道 + 已播放进度），不再表示歌词句内进度；拖拽进度条时同步预览
+            if (has && sn.DurationMs > 0)
+            {
+                long durMs = sn.DurationMs;
+                long nowMs = (_seekDrag && _seekPreviewMs >= 0) ? _seekPreviewMs : CurrentPositionMs();
+                if (nowMs < 0) nowMs = 0;
+                if (nowMs > durMs) nowMs = durMs;
+                float pp = (float)((double)nowMs / durMs);
+                float trackH = 2.0f * s;
+                float trackX = x;
+                float trackW = Math.Max(20f * s, W - padR - trackX);
+                float trackY = H - 3.9f * s;
+                using (GraphicsPath tp = GlassUi.Round(new RectangleF(trackX, trackY, trackW, trackH), trackH / 2f))
+                using (SolidBrush tb = new SolidBrush(_lightText ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(46, 15, 23, 42)))
+                    g.FillPath(tb, tp);
+                if (pp > 0.001f)
+                {
+                    float pw = Math.Max(trackH, trackW * pp);
+                    Color pc = CardPlayed();
+                    Color pc2 = Tint(pc, Color.White, 0.26f);
+                    using (GraphicsPath fp = GlassUi.Round(new RectangleF(trackX, trackY, pw, trackH), trackH / 2f))
+                    using (LinearGradientBrush pb = new LinearGradientBrush(new RectangleF(trackX, trackY, Math.Max(trackH * 2f, pw), trackH), pc, pc2, 0f))
+                        g.FillPath(pb, fp);
+                }
+            }
+        }
+
+        /// <summary>悬浮歌词条底：深/浅烟熏液态玻璃胶囊，受 BgMode / BgOpacity / TextMode 控制。</summary>
+        /// <summary>背景完全透明（BgMode=transparent 或 BgOpacity=0）时，铺一层视觉不可见的圆角命中底，防止鼠标穿透到任务栏。</summary>
+        private void EnsureBarHitSurface(Graphics g, int W, int H, float radius, TaskbarLyricsConfig cfg)
+        {
+            if (g == null || W <= 0 || H <= 0) return;
+            string bg = TaskbarLyricsConfig.NormalizeBgMode(cfg != null ? cfg.BgMode : "glass");
+            if (bg == "transparent" || GlassOpacityFactor(cfg) <= 0.001f)
+            {
+                using (GraphicsPath hp = GlassUi.Round(new RectangleF(0, 0, W, H), radius))
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(2, 0, 0, 0)))
+                    g.FillPath(hb, hp);
+            }
+        }
+
+        private void DrawFloatingBarBackdrop(Graphics g, RectangleF r, float radius, TaskbarLyricsConfig cfg, float s, bool opaqueBase)
+        {
+            string bg = TaskbarLyricsConfig.NormalizeBgMode(cfg != null ? cfg.BgMode : "glass");
+            if (bg == "transparent") return;
+            if (bg == "custom")
+            {
+                DrawCardBackdrop(g, r, radius, 210, cfg);
+                if (opaqueBase)
+                {
+                    // 全宽沉浸/Dock 栏覆盖在系统任务栏之上：自定义底色也必须压住下方任务栏图标，避免图标透出干扰文字
+                    int ca = Math.Max(0, Math.Min(255, (int)Math.Round(Math.Max(0, Math.Min(100, cfg != null ? cfg.BgOpacity : 100)) / 100.0 * 255.0)));
+                    if (ca > 0 && ca < 245)
+                    {
+                        Color cc = ParseHexRgb(cfg != null ? cfg.BgHex : "#FFFFFF", Color.White);
+                        using (SolidBrush sb = new SolidBrush(Color.FromArgb(245, cc.R, cc.G, cc.B)))
+                        {
+                            if (radius < 0.5f) g.FillRectangle(sb, r);
+                            else using (GraphicsPath cp = GlassUi.Round(r, radius)) g.FillPath(sb, cp);
+                        }
+                    }
+                }
+                return;
+            }
+            float op = GlassOpacityFactor(cfg);
+            if (op <= 0.001f) return;
+            bool dark = _lightText;
+            int aTop, aMid, aBot;
+            if (opaqueBase)
+            {
+                // v18.69：整条任务栏/停靠栏是覆盖在系统任务栏上的全宽顶栏，必须使用高实度烟熏玻璃遮住下方图标，
+                // 否则系统任务栏图标会从半透明底板后透出，与歌词/控件重叠。BgOpacity 仍影响玻璃高光与通透层次。
+                int baseA = 255;
+                aTop = baseA; aMid = baseA; aBot = baseA;
+            }
+            else
+            {
+                // v18.72：悬浮歌词条/胶囊的底板不透明度严格按设置里的「背景不透明度」线性映射（78% = 约 199/255），
+            // 不再做高实度压缩，也不额外抬底，确保设置值与实际观感一致；0%=全透、100%=完全不透。
+                float eff = Math.Max(0f, Math.Min(1f, op));
+                int baseA = Math.Min(255, (int)Math.Round(255f * eff));
+                aTop = baseA;
+                aMid = baseA;
+                aBot = baseA;
+            }
+            Color top = dark ? Color.FromArgb(aTop, 34, 43, 63) : Color.FromArgb(aTop, 255, 255, 255);
+            Color mid = dark ? Color.FromArgb(aMid, 20, 27, 43) : Color.FromArgb(aMid, 250, 252, 255);
+            Color bot = dark ? Tint(Color.FromArgb(aBot, 13, 19, 33), Accent, 0.16f) : Tint(Color.FromArgb(aBot, 246, 249, 255), Accent, 0.10f);
+            if (aTop < 2 && aMid < 2 && aBot < 2) return;
+            using (GraphicsPath p = GlassUi.Round(r, radius))
+            {
+                using (LinearGradientBrush b = new LinearGradientBrush(new PointF(r.Left, r.Top), new PointF(r.Left, r.Bottom), top, bot))
+                {
+                    ColorBlend cb = new ColorBlend(3);
+                    cb.Colors = new Color[] { top, mid, bot };
+                    cb.Positions = new float[] { 0f, 0.56f, 1f };
+                    b.InterpolationColors = cb;
+                    g.FillPath(b, p);
+                }
+            }
+            float k = Math.Min(1f, op * 1.25f);
+            // 顶部镜面高光 + 内侧细亮边 + 底部柔和暗边，形成苹果液态玻璃的薄边层次
+            using (GraphicsPath hl = GlassUi.Round(new RectangleF(r.X + r.Height * 0.18f, r.Y + 1.4f * s, r.Width - r.Height * 0.36f, 1.35f * s), 0.68f * s))
+            using (SolidBrush hb = new SolidBrush(Color.FromArgb((int)Math.Round((dark ? 105 : 190) * k), 255, 255, 255)))
+                g.FillPath(hb, hl);
+            if (radius < 0.5f)
+            {
+                // 全宽沉浸/Dock 栏：只画上下细边线，屏幕两侧不画竖框，观感更干净
+                using (Pen tp = new Pen(Color.FromArgb((int)Math.Round((dark ? 78 : 175) * k), 255, 255, 255), 1.05f))
+                    g.DrawLine(tp, r.Left, r.Top + 1.05f, r.Right, r.Top + 1.05f);
+                using (Pen bp = new Pen(Color.FromArgb((int)Math.Round((dark ? 78 : 42) * k), dark ? 0 : 15, dark ? 0 : 23, dark ? 0 : 42), 1f))
+                    g.DrawLine(bp, r.Left, r.Bottom - 0.55f, r.Right, r.Bottom - 0.55f);
+            }
+            else
+            {
+                using (GraphicsPath rim = GlassUi.Round(new RectangleF(r.X + 1.1f, r.Y + 1.1f, r.Width - 2.2f, r.Height - 2.2f), Math.Max(2f, radius - 1.1f)))
+                using (Pen pen = new Pen(Color.FromArgb((int)Math.Round((dark ? 78 : 175) * k), 255, 255, 255), 1.05f))
+                    g.DrawPath(pen, rim);
+                using (GraphicsPath rim2 = GlassUi.Round(new RectangleF(r.X + 1.2f, r.Y + 0.8f, r.Width - 2.4f, r.Height - 1.6f), Math.Max(2f, radius - 1.0f)))
+                using (Pen pen2 = new Pen(Color.FromArgb((int)Math.Round((dark ? 60 : 36) * k), dark ? 0 : 15, dark ? 0 : 23, dark ? 0 : 42), 1f))
+                    g.DrawPath(pen2, rim2);
+            }
+        }
+
+        /// <summary>无封面时左侧的三条小均衡器装饰（亮蓝渐变，静默也清晰）。</summary>
+        private void DrawFloatingBarEqIcon(Graphics g, RectangleF r, Color c)
+        {
+            float barW = Math.Max(2f, r.Width * 0.18f);
+            float gap = Math.Max(1f, (r.Width - barW * 3f) / 2f);
+            float[] hs = new float[] { 0.46f, 0.94f, 0.66f };
+            int[] als = new int[] { 205, 255, 225 };
+            for (int i = 0; i < 3; i++)
+            {
+                float h = r.Height * hs[i];
+                RectangleF b = new RectangleF(r.X + i * (barW + gap), r.Y + (r.Height - h) / 2f, barW, h);
+                using (GraphicsPath p = GlassUi.Round(b, barW / 2f))
+                using (SolidBrush br = new SolidBrush(A(c, als[i])))
+                    g.FillPath(br, p);
+            }
+        }
+
+        /// <summary>悬浮歌词条辅助行：GDI 提示字形，短句按对齐方式排，超长按节拍单向滚动不截断。</summary>
+        private void DrawGdiBarScrollingText(Graphics g, string text, Font font, Color color, RectangleF rect, StringAlignment align, float s, int shadowAlpha)
+        {
+            if (string.IsNullOrEmpty(text) || font == null || color.A <= 0) return;
+            Bitmap mask = GetGdiTextMask(text, font);
+            if (mask == null) return;
+            float w = mask.Width - 3f;
+            if (w <= rect.Width + 0.5f)
+            {
+                DrawGdiCardText(g, text, font, color, rect, align, s, shadowAlpha, false);
+                return;
+            }
+            float shift = MarqueeShift(w - rect.Width, s);
+            _marqueeActive = true;
+            _marqueeOffset = shift;
+            float h = mask.Height - 3f;
+            int ix = (int)Math.Round(rect.X - shift);
+            int iy = (int)Math.Round(rect.Y + (rect.Height - h) / 2f);
+            int off = Math.Max(1, (int)Math.Round(s));
+            GraphicsState outer = g.Save();
+            try
+            {
+                g.SetClip(new Rectangle((int)Math.Round(rect.X), (int)Math.Round(rect.Y) - 2, (int)Math.Ceiling(rect.Width), (int)Math.Ceiling(rect.Height) + 4), CombineMode.Intersect);
+                if (shadowAlpha > 0)
+                {
+                    int sa = shadowAlpha * color.A / 255;
+                    Bitmap sh = GetGdiColoredText(text, font, Color.Black, Color.Black, sa);
+                    if (sh != null) g.DrawImageUnscaled(sh, ix - 1 + off, iy - 1 + off);
+                }
+                Bitmap col = GetGdiColoredText(text, font, color, color, color.A);
+                if (col != null) g.DrawImageUnscaled(col, ix - 1, iy - 1);
+            }
+            finally { g.Restore(outer); }
         }
 
         private void DrawFloatingCapsule(Graphics g, int W, int H, TaskbarLyricsConfig cfg, LyricView view)
         {
+            // v18.69 重做：与透明歌词条统一为深色烟熏液态玻璃胶囊 + GDI 提示字形，支持对齐/逐字/翻译/封面/歌曲信息与全部外观设置
             float s = _scale;
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
-            DrawCardBackdrop(g, new RectangleF(0, 0, W, H), H / 2f, 232, cfg);
-
-            float pad = 12f * s;
-            float coverSize = Math.Min(H - 18f * s, 44f * s);
-            float x = pad;
             bool has = sn.HasSession;
+            bool playing = has && sn.Playing;
+            RectangleF full = new RectangleF(0, 0, W, H);
+            float radius = H / 2f;
+            EnsureBarHitSurface(g, W, H, radius, cfg);
+            DrawFloatingBarBackdrop(g, full, radius, cfg, s, false);
+
+            float padL = 16f * s, padR = 16f * s;
+            float axisY = H / 2f;
+            float x = padL;
+            float coverD = Math.Min(H - 24f * s, 48f * s);
+            if (coverD < 22f * s) coverD = Math.Max(16f * s, H - 16f * s);
             if (cfg.ShowCover)
             {
-                RectangleF cr = new RectangleF(x, (H - coverSize) / 2f, coverSize, coverSize);
-                DrawCover(g, cr, coverSize * 0.27f, true);
+                RectangleF cr = new RectangleF(x, (H - coverD) / 2f, coverD, coverD);
+                if (has) DrawCover(g, cr, coverD * 0.30f, true);
+                else DrawIdleMusicBadge(g, cr, 1f, s);
                 if (has) AddHit("open", cr);
-                x = cr.Right + 10f * s;
-            }
-            float infoW = 0f;
-            if (cfg.ShowInfo && has)
-            {
-                infoW = Math.Min(128f * s, W * 0.25f);
-                DrawText(g, sn.Title ?? "", _fTitle, CardStrong(), new RectangleF(x, H * 0.19f, infoW, H * 0.34f), StringAlignment.Near, true);
-                string sub = string.IsNullOrEmpty(sn.Artist) ? "正在播放" : sn.Artist;
-                DrawText(g, sub, _fArtist, CardSub(), new RectangleF(x, H * 0.51f, infoW, H * 0.27f), StringAlignment.Near, true);
-                AddHit("open", new RectangleF(x - 4f * s, H * 0.12f, infoW + 6f * s, H * 0.76f));
-                x += infoW + 8f * s;
-                using (Pen sep = new Pen(_lightText ? Color.FromArgb(88, 255, 255, 255) : Color.FromArgb(88, 71, 85, 105), 1f))
-                    g.DrawLine(sep, x, H * 0.24f, x, H * 0.76f);
-                x += 9f * s;
-            }
-            // 右侧控制
-            float ctrl = Math.Min(30f * s, H - 22f * s);
-            float cy = (H - ctrl) / 2f;
-            float bx = W - pad - (ctrl * 3f + 8f * s);
-            if (has)
-            {
-                RectangleF prevR = new RectangleF(bx, cy, ctrl, ctrl);
-                RectangleF playR = new RectangleF(bx + ctrl + 4f * s, cy, ctrl, ctrl);
-                RectangleF nextR = new RectangleF(bx + (ctrl + 4f * s) * 2f, cy, ctrl, ctrl);
-                Color cc = CardIcon(232);
-                DrawPrevIcon(g, prevR, cc);
-                using (SolidBrush pb = new SolidBrush(A(CardPlayed(), 230))) g.FillEllipse(pb, playR.X + 1f * s, playR.Y + 1f * s, playR.Width - 2f * s, playR.Height - 2f * s);
-                DrawPlayPause(g, playR, sn.Playing, Color.White, s);
-                DrawNextIcon(g, nextR, cc);
-                AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR);
-            }
-            float lyricLeft = x;
-            float lyricRight = has ? bx - 8f * s : W - pad;
-            RectangleF lr = new RectangleF(lyricLeft, 0, Math.Max(40f, lyricRight - lyricLeft), H);
-            if (!has) { DrawText(g, "暂无播放", _fArtist, CardSub(), lr, StringAlignment.Center, true); return; }
-            if (view.HasLine || view.IsIntro)
-            {
-                bool showAux = cfg.ShowAux && !string.IsNullOrEmpty(view.Aux);
-                RectangleF curR = showAux ? new RectangleF(lr.X, H * 0.16f, lr.Width, H * 0.42f) : new RectangleF(lr.X, H * 0.12f, lr.Width, H * 0.68f);
-                DrawLyricFill(g, view.Text, _fLyricMid, curR, view.Progress, view.ScrollProgress, CardPlayed(), CardRest(), AlignToSf(cfg.Align), s, false, cfg.Effects && view.HasLine);
-                if (showAux)
-                    DrawScrollingText(g, view.Aux, _fAux, CardAux(), new RectangleF(lr.X, H * 0.56f, lr.Width, H * 0.24f), AlignToSf(cfg.Align), s);
+                x = cr.Right + 12f * s;
             }
             else
             {
-                string msg = view.StateText == "未找到匹配歌词" ? "未找到匹配歌词" : (view.StateText ?? "正在匹配歌词…");
-                DrawText(g, msg, _fArtist, CardSub(), lr, StringAlignment.Center, true);
+                DrawFloatingBarEqIcon(g, new RectangleF(x + 2f * s, (H - 20f * s) / 2f, 22f * s, 20f * s), CardPlayed());
+                x += 32f * s;
+            }
+
+            // 右侧播控胶囊按钮（保持与悬浮条/其他模式一致的圆形按钮质感）
+            float ctrl = Math.Min(28f * s, H - 24f * s);
+            float playD = Math.Min(32f * s, H - 24f * s);
+            float gapC = 4f * s;
+            float totalC = ctrl * 2f + playD + gapC * 2f;
+            float bx = W - padR - totalC;
+            RectangleF prevR = new RectangleF(bx, axisY - ctrl / 2f, ctrl, ctrl);
+            RectangleF playR = new RectangleF(prevR.Right + gapC, axisY - playD / 2f, playD, playD);
+            RectangleF nextR = new RectangleF(playR.Right + gapC, axisY - ctrl / 2f, ctrl, ctrl);
+            if (has)
+            {
+                Color cc = CardIcon(238);
+                DrawHoverPillBg(g, prevR, "prev", -1f, s);
+                DrawHoverPillBg(g, nextR, "next", -1f, s);
+                DrawPrevIcon(g, prevR, cc);
+                bool playHover = _hoverKey == "play" || _pressedKey == "play";
+                using (SolidBrush pb = new SolidBrush(A(CardPlayed(), playHover ? 255 : 236)))
+                    g.FillEllipse(pb, playR.X + 1.2f * s, playR.Y + 1.2f * s, playR.Width - 2.4f * s, playR.Height - 2.4f * s);
+                using (Pen pr = new Pen(Color.FromArgb(playHover ? 130 : 78, 255, 255, 255), 1f))
+                    g.DrawEllipse(pr, playR.X + 1.4f * s, playR.Y + 1.4f * s, playR.Width - 2.8f * s, playR.Height - 2.8f * s);
+                DrawPlayPause(g, playR, playing, Color.White, s);
+                DrawNextIcon(g, nextR, cc);
+                AddHit("prev", prevR); AddHit("play", playR); AddHit("next", nextR);
+            }
+            float lyricRight = has ? bx - 14f * s : W - padR;
+
+            // 歌曲信息区（与歌词区用细竖线分隔）
+            if (cfg.ShowInfo && has)
+            {
+                float infoW = Math.Min(128f * s, W * 0.21f);
+                Font fTitle = _gdiCardTitle ?? _fTitle;
+                Font fSub = _gdiCardAux ?? _fArtist;
+                string title = string.IsNullOrEmpty(sn.Title) ? "未知歌曲" : sn.Title;
+                string artist = string.IsNullOrEmpty(sn.Artist) ? "正在播放" : sn.Artist;
+                DrawGdiCardText(g, title, fTitle, CardStrong(), new RectangleF(x, H * 0.17f, infoW, 23f * s), StringAlignment.Near, s, _lightText ? 150 : 0, true);
+                DrawGdiCardText(g, artist, fSub, CardSub(), new RectangleF(x, H * 0.49f, infoW, 20f * s), StringAlignment.Near, s, _lightText ? 90 : 0, true);
+                AddHit("open", new RectangleF(x - 4f * s, H * 0.12f, infoW + 8f * s, H * 0.76f));
+                x += infoW + 10f * s;
+                using (Pen sep = new Pen(_lightText ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(40, 71, 85, 105), 1f))
+                    g.DrawLine(sep, x, H * 0.25f, x, H * 0.75f);
+                x += 12f * s;
+            }
+
+            RectangleF lr = new RectangleF(x, 0, Math.Max(40f, lyricRight - x), H);
+            Font fMain = _gdiBarLyric ?? _fLyricMid;
+            Font fAux = _gdiBarAux ?? _fAux;
+            DrawWideLyrics(g, cfg, view, lr, s, fMain, fAux);
+
+            // 歌词进度细线：贴近胶囊底部内侧，与逐字高亮同色
+            if (has && cfg.Effects && (view.HasLine || view.IsIntro) && cfg.SimulateChar)
+            {
+                float p = Math.Max(0f, Math.Min(1f, view.Progress));
+                if (p > 0.001f)
+                {
+                    float lineW = Math.Max(24f * s, Math.Min(lr.Width - 8f * s, 460f * s));
+                    StringAlignment al = AlignToSf(cfg.Align);
+                    float lx = lr.X;
+                    if (al == StringAlignment.Center) lx = lr.X + (lr.Width - lineW) / 2f;
+                    else if (al == StringAlignment.Far) lx = lr.Right - lineW;
+                    if (lx < lr.X) lx = lr.X;
+                    float ly = H - 7.2f * s;
+                    using (GraphicsPath lp = GlassUi.Round(new RectangleF(lx, ly, Math.Max(2f * s, lineW * p), 2f * s), 1f * s))
+                    using (SolidBrush lb = new SolidBrush(A(CardPlayed(), _lightText ? 205 : 185)))
+                        g.FillPath(lb, lp);
+                }
             }
         }
 
@@ -3122,7 +3687,7 @@ namespace PeripheralBattery
             if (cfg == null) return;
             float pad = 20f * s;
             string label = "收起至";
-            float lw = MeasureW(g, label, _fIslandTime);
+            float lw = MeasureGdiWidth(label, IslandGdiFont(_fIslandTime));
             float chipH = 26f * s, chipW = 86f * s, trackPad = 3f * s, gap = 4f * s;
             float trackW = chipW * 2f + gap + trackPad * 2f;
             float totalW = lw + 9f * s + trackW;
@@ -3202,7 +3767,7 @@ namespace PeripheralBattery
             // v18.60：圆角随形态收紧——任务栏内状态卡半径 12（参考 Windows 任务栏媒体卡片），展开面板半径 30
             string collapseMode = TaskbarLyricsConfig.NormalizeIslandCollapse(cfg != null ? cfg.IslandCollapse : "taskbar");
             bool ballMode = collapseMode == "ball";
-            float collapseRadius = (ballMode ? 20f : 12f) * s;
+            float collapseRadius = ballMode ? Math.Min(IslandBallSize * s, Math.Min(W, H)) / 2f : 12f * s;
             float radius = collapseRadius + (30f * s - collapseRadius) * smooth;
             float maxR = Math.Min(W, H) / 2f;
             if (radius > maxR) radius = maxR;
@@ -3222,7 +3787,14 @@ namespace PeripheralBattery
                     return;
                 }
             }
-            DrawIslandBackdrop(g, full, radius, cfg, collapsed, hoverPill, s);
+            float backdropFade = 1f;
+            if (ballMode)
+            {
+                // 收起为悬浮球时去掉最外层玻璃底托，只保留圆形播放进度环与封面；展开/收起过渡中再把底板淡入/淡出
+                float aBallForBackdrop = 1f - Smooth01((tVis - 0.02f) / 0.22f);
+                backdropFade = 1f - aBallForBackdrop;
+            }
+            if (backdropFade > 0.002f) DrawIslandBackdrop(g, full, radius, cfg, collapsed, hoverPill, s, backdropFade);
 
             GraphicsState outer = g.Save();
             try
@@ -3374,16 +3946,16 @@ namespace PeripheralBattery
             }
         }
 
-        private void DrawIslandBackdrop(Graphics g, RectangleF r, float radius, TaskbarLyricsConfig cfg, bool collapsed, bool hover, float s)
+        private void DrawIslandBackdrop(Graphics g, RectangleF r, float radius, TaskbarLyricsConfig cfg, bool collapsed, bool hover, float s, float opacityMul = 1f)
         {
             string bg = TaskbarLyricsConfig.NormalizeBgMode(cfg != null ? cfg.BgMode : "glass");
             if (bg == "transparent") return;
-            float badgeOp = GlassOpacityFactor(cfg);
+            float badgeOp = GlassOpacityFactor(cfg) * Saturate(opacityMul);
             if (badgeOp <= 0.001f) return;
             if (bg == "glass")
             {
                 // 停靠在任务栏内的状态卡保证文字可读性，玻璃过稀时补足乳白底；展开面板仍尊重用户不透明度
-                if (collapsed) badgeOp = Math.Max(0.84f, badgeOp);
+                if (collapsed && opacityMul >= 0.999f) badgeOp = Math.Max(0.84f, badgeOp);
                 if (_lightText) DrawDarkIslandGlass(g, r, radius, collapsed, s, badgeOp);
                 else DrawLightIslandGlass(g, r, radius, collapsed, s, badgeOp);
             }
@@ -3469,9 +4041,16 @@ namespace PeripheralBattery
             float op = glassOpacity;
             if (op < 0f) op = 0f;
             if (op > 1f) op = 1f;
-            Color top = Color.FromArgb(ScaleAlpha(collapsed ? 216 : 236, op), 42, 58, 98);
-            Color mid = Color.FromArgb(ScaleAlpha(collapsed ? 204 : 228, op), 16, 24, 46);
-            Color bottom = Tint(Color.FromArgb(ScaleAlpha(collapsed ? 198 : 222, op), 6, 10, 22), ac, 0.07f);
+            // v18.70：底板实度做高实度压缩（78% → 约 95% 实度），避免展开面板/胶囊后方桌面文字透出与标题歌词重叠；
+            // 高光、反光与描边仍随 op 线性变化，保留不透明度滑块的层次反馈。
+            float baseEff;
+            if (op >= 0.78f) baseEff = 0.996f + 0.004f * ((op - 0.78f) / 0.22f);
+            else baseEff = (float)Math.Pow(op / 0.78f, 0.55f) * 0.996f;
+            baseEff = Math.Max(0f, Math.Min(1f, baseEff));
+            int baseA = Math.Min(255, (int)Math.Round(255f * baseEff));
+            Color top = Color.FromArgb(baseA, 42, 58, 98);
+            Color mid = Color.FromArgb(baseA, 16, 24, 46);
+            Color bottom = Tint(Color.FromArgb(baseA, 6, 10, 22), ac, 0.07f);
             using (GraphicsPath path = GlassUi.Round(r, radius))
             using (LinearGradientBrush b = new LinearGradientBrush(new PointF(r.Left, r.Top), new PointF(r.Left, r.Bottom), top, bottom))
             {
@@ -3554,24 +4133,29 @@ namespace PeripheralBattery
                 rimB.InterpolationColors = rb;
                 using (Pen p = new Pen(rimB, 1.25f)) g.DrawPath(p, ip);
             }
+            // 悬浮球为真正圆形（radius=直径/2）时，顶部/底部横向高光线会跑到圆外，改为只保留圆环内描边高光
+            bool circularLens = radius >= Math.Min(r.Width, r.Height) / 2f - 0.75f;
             float lx1 = r.X + Math.Min(radius * 0.95f, r.Width * 0.22f);
             float lx2 = r.Right - Math.Min(radius * 0.95f, r.Width * 0.22f);
-            using (LinearGradientBrush hpB = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), 3f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
+            if (!circularLens)
             {
-                ColorBlend hb = new ColorBlend(3);
-                hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleAlpha(collapsed ? 190 : 170, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
-                hb.Positions = new float[] { 0f, 0.5f, 1f };
-                hpB.InterpolationColors = hb;
-                using (Pen hp = new Pen(hpB, 1.4f))
+                using (LinearGradientBrush hpB = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), 3f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
                 {
-                    hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
-                    g.DrawLine(hp, lx1, r.Y + 1.5f * s, lx2, r.Y + 1.5f * s);
+                    ColorBlend hb = new ColorBlend(3);
+                    hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleAlpha(collapsed ? 190 : 170, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                    hb.Positions = new float[] { 0f, 0.5f, 1f };
+                    hpB.InterpolationColors = hb;
+                    using (Pen hp = new Pen(hpB, 1.4f))
+                    {
+                        hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
+                        g.DrawLine(hp, lx1, r.Y + 1.5f * s, lx2, r.Y + 1.5f * s);
+                    }
                 }
-            }
-            using (Pen bp = new Pen(Color.FromArgb(ScaleAlpha(70, op), Tint(ac, Color.White, 0.45f)), 1.2f))
-            {
-                bp.StartCap = LineCap.Round; bp.EndCap = LineCap.Round;
-                g.DrawLine(bp, lx1, r.Bottom - 1.6f * s, lx2, r.Bottom - 1.6f * s);
+                using (Pen bp = new Pen(Color.FromArgb(ScaleAlpha(70, op), Tint(ac, Color.White, 0.45f)), 1.2f))
+                {
+                    bp.StartCap = LineCap.Round; bp.EndCap = LineCap.Round;
+                    g.DrawLine(bp, lx1, r.Bottom - 1.6f * s, lx2, r.Bottom - 1.6f * s);
+                }
             }
         }
 
@@ -3654,18 +4238,22 @@ namespace PeripheralBattery
                 rimB.InterpolationColors = rb;
                 using (Pen p = new Pen(rimB, 1.25f)) g.DrawPath(p, ip);
             }
-            float lx1 = r.X + Math.Min(radius * 0.95f, r.Width * 0.22f);
-            float lx2 = r.Right - Math.Min(radius * 0.95f, r.Width * 0.22f);
-            using (LinearGradientBrush hpB = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), 3f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
+            bool circularLens2 = radius >= Math.Min(r.Width, r.Height) / 2f - 0.75f;
+            if (!circularLens2)
             {
-                ColorBlend hb = new ColorBlend(3);
-                hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleAlpha(248, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
-                hb.Positions = new float[] { 0f, 0.5f, 1f };
-                hpB.InterpolationColors = hb;
-                using (Pen hp = new Pen(hpB, 1.4f))
+                float lx1 = r.X + Math.Min(radius * 0.95f, r.Width * 0.22f);
+                float lx2 = r.Right - Math.Min(radius * 0.95f, r.Width * 0.22f);
+                using (LinearGradientBrush hpB = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), 3f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
                 {
-                    hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
-                    g.DrawLine(hp, lx1, r.Y + 1.5f * s, lx2, r.Y + 1.5f * s);
+                    ColorBlend hb = new ColorBlend(3);
+                    hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleAlpha(248, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                    hb.Positions = new float[] { 0f, 0.5f, 1f };
+                    hpB.InterpolationColors = hb;
+                    using (Pen hp = new Pen(hpB, 1.4f))
+                    {
+                        hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
+                        g.DrawLine(hp, lx1, r.Y + 1.5f * s, lx2, r.Y + 1.5f * s);
+                    }
                 }
             }
         }
@@ -4086,7 +4674,7 @@ namespace PeripheralBattery
 
             string cur = TaskbarLyricsConfig.NormalizeIslandCollapse(cfg != null ? cfg.IslandCollapse : "taskbar");
             string label = "收起至";
-            float lw = MeasureW(g, label, _fIslandTime);
+            float lw = MeasureGdiWidth(label, IslandGdiFont(_fIslandTime));
             float chipH = 26f * s, chipW = 86f * s, trackPad = 3f * s, gap = 4f * s;
             float trackW = chipW * 2f + gap + trackPad * 2f;
             float totalW = lw + 9f * s + trackW;
@@ -4138,7 +4726,7 @@ namespace PeripheralBattery
                 Color fg = sel ? Color.White : (_lightText ? Color.FromArgb(238, 242, 247, 253) : CardSub());
                 if (!sel && !hover) fg = FadeColor(fg, 0.94f);
                 string txt = labels[i];
-                float tw = MeasureW(g, txt, _fIslandPillSub);
+                float tw = MeasureGdiWidth(txt, IslandGdiFont(_fIslandPillSub));
                 float iconW = 12f * s;
                 float gx = chip.X + (chip.Width - (iconW + 4.5f * s + tw)) / 2f;
                 float iy = cy;
@@ -4241,7 +4829,7 @@ namespace PeripheralBattery
             if (!_islandStaticPass) DrawIslandWaitingDot(g, r, s, _islandIdlePhase);
             float tx = dx + dot + 7f * s;
             Color tc = _lightText ? Color.FromArgb(246, 246, 249, 253) : Color.FromArgb(244, 51, 65, 85);
-            DrawText(g, "等待播放", _fIslandTime, tc, new RectangleF(tx, r.Y, Math.Max(10f, r.Right - tx - 6f * s), r.Height), StringAlignment.Center, true);
+            DrawGdiCardText(g, "等待播放", IslandGdiFont(_fIslandTime), tc, new RectangleF(tx, r.Y, Math.Max(10f, r.Right - tx - 6f * s), r.Height), StringAlignment.Center, s, 72, true);
         }
 
         /// <summary>v18.55：可单独叠加绘制的「等待播放」呼吸圆点（暗色玻璃里的主题色脉冲点）。</summary>
@@ -4286,10 +4874,10 @@ namespace PeripheralBattery
 
             Color line1 = _lightText ? Color.FromArgb(250, 247, 250, 254) : Color.FromArgb(242, 30, 41, 59);
             Color line2 = _lightText ? Color.FromArgb(198, 226, 233, 245) : Color.FromArgb(196, 71, 85, 105);
-            DrawText(g, "播放音乐后，这里会显示实时歌词", _fIslandArtist, line1,
-                new RectangleF(area.X, area.Y + 104f * s, area.Width, 22f * s), StringAlignment.Center, true);
-            DrawText(g, "点击外部任意位置，可收回任务栏或悬浮球", _fIslandTime, line2,
-                new RectangleF(area.X, area.Y + 130f * s, area.Width, 18f * s), StringAlignment.Center, true);
+            DrawGdiCardText(g, "播放音乐后，这里会显示实时歌词", IslandGdiFont(_fIslandArtist), line1,
+                new RectangleF(area.X, area.Y + 104f * s, area.Width, 22f * s), StringAlignment.Center, s, 78, true);
+            DrawGdiCardText(g, "点击外部任意位置，可收回任务栏或悬浮球", IslandGdiFont(_fIslandTime), line2,
+                new RectangleF(area.X, area.Y + 130f * s, area.Width, 18f * s), StringAlignment.Center, s, 56, true);
         }
 
         /// <summary>v18.55：可单独叠加绘制的呼吸声波（对称缓慢波澜 + 轻微不对称呼吸，中间 7 根为主题色高亮）。</summary>
@@ -4462,13 +5050,12 @@ namespace PeripheralBattery
             {
                 string msg = view.StateText ?? "正在匹配歌词…";
                 if (msg == "未找到匹配歌词") msg = "未找到匹配歌词\n右键可重新匹配歌词或指定本地 .lrc 目录";
-                using (StringFormat mf = Sf(StringAlignment.Center, false))
-                {
-                    mf.FormatFlags &= ~StringFormatFlags.NoWrap;
-                    mf.Alignment = StringAlignment.Center;
-                    using (SolidBrush bb = new SolidBrush(_lightText ? Color.FromArgb(240, 242, 246, 252) : CardSub()))
-                        g.DrawString(msg, _fIslandArtist, bb, new RectangleF(pad, lyrTop, lyrW, lyrH), mf);
-                }
+                Color msgCol = _lightText ? Color.FromArgb(240, 242, 246, 252) : CardSub();
+                string[] msgLines = msg.Split(new char[] { '\n' });
+                float mlh = 22f * s;
+                float mY0 = lyrTop + lyrH / 2f - mlh * msgLines.Length / 2f;
+                for (int mi = 0; mi < msgLines.Length; mi++)
+                    DrawGdiCardText(g, msgLines[mi], IslandGdiFont(_fIslandArtist), msgCol, new RectangleF(pad, mY0 + mi * mlh, lyrW, mlh), StringAlignment.Center, s, 72, true);
                 return;
             }
             LyricsDocument doc = _lyricsState != null ? _lyricsState.Doc : null;
@@ -4503,7 +5090,13 @@ namespace PeripheralBattery
                     {
                         RectangleF curR = showAux ? new RectangleF(slot.X, slot.Y, slot.Width, rowH * 0.62f) : new RectangleF(slot.X, slot.Y, slot.Width, rowH);
                         Color centerRest = _lightText ? Color.FromArgb(252, 246, 248, 252) : Color.FromArgb(234, 30, 41, 59);
-                        DrawLyricFill(g, ll.Text, showAux ? _fIslandLyricAux : _fIslandLyric, curR, view.Progress, view.ScrollProgress, CardPlayed(), centerRest, al, s, true, false);
+                        Font lyricGdi = _gdiIslandLyric != null ? _gdiIslandLyric : _gdiCardLyric;
+                        if (lyricGdi != null)
+                        {
+                            Color played = CardPlayed();
+                            DrawGdiCardLyricFill(g, ll.Text, lyricGdi, curR, view.Progress, view.ScrollProgress, played, Tint(played, Color.White, 0.24f), centerRest, al, s, _lightText);
+                        }
+                        else DrawLyricFill(g, ll.Text, showAux ? _fIslandLyricAux : _fIslandLyric, curR, view.Progress, view.ScrollProgress, CardPlayed(), centerRest, al, s, true, false);
                         if (showAux)
                             DrawIslandText(g, ll.Aux, _fAux, CardAux(), new RectangleF(slot.X, slot.Y + rowH * 0.64f, slot.Width, rowH * 0.34f), al, s, 70);
                     }
@@ -4528,7 +5121,7 @@ namespace PeripheralBattery
                 using (GraphicsPath tp = GlassUi.Round(tip, 10f * s))
                 using (SolidBrush tb = new SolidBrush(_lightText ? Color.FromArgb(58, 255, 255, 255) : Color.FromArgb(58, 15, 23, 42)))
                     g.FillPath(tb, tp);
-                DrawText(g, "浏览中 · 滚轮复位", _fIslandTime, CardSub(), tip, StringAlignment.Center, false);
+                DrawGdiCardText(g, "浏览中 · 滚轮复位", IslandGdiFont(_fIslandTime), CardSub(), tip, StringAlignment.Center, s, 60, true);
             }
         }
 
@@ -4587,7 +5180,52 @@ namespace PeripheralBattery
 
         private bool _dragLocked()
         {
-            return _mode == "floating" && EnsureCfg().Locked;
+            return _mode == "floating" && EnsureCfg().Locked && !_tempMoveUnlock;
+        }
+
+        /// <summary>
+        /// 鼠标穿透（锁定）状态下，按住 Alt 并把光标移到悬浮歌词上时临时去掉 WS_EX_TRANSPARENT，
+        /// 让歌词仍可直接拖动到桌面任意位置；松手或拖完自动恢复鼠标穿透。
+        /// </summary>
+        private void UpdateLockedMoveUnlock(TaskbarLyricsConfig cfg, string mode)
+        {
+            bool altDown = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+            bool lbDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
+            if (!altDown) _altMoveSuppressed = false;
+            bool floating = string.Equals(mode, "floating", StringComparison.OrdinalIgnoreCase);
+            Point cp = Cursor.Position;
+            bool inside = _curW > 0 && _curH > 0 && cp.X >= _curX && cp.X <= _curX + _curW && cp.Y >= _curY && cp.Y <= _curY + _curH;
+            bool want = floating && cfg != null && cfg.Locked
+                && ((altDown && !_altMoveSuppressed && (inside || _dragging)) || (_dragging && lbDown));
+            if (!lbDown && _dragging && !want)
+            {
+                // 极少数情况下松开鼠标的瞬间已切回穿透、收不到 MouseUp：兜底清掉拖动状态并保存位置
+                _dragging = false;
+                _down = false;
+                _seekDrag = false;
+                try { _state.SaveConfig(); } catch { }
+                _forceAnim = true;
+            }
+            if (want == _tempMoveUnlock) return;
+            _tempMoveUnlock = want;
+            try { Cursor = want ? Cursors.SizeAll : Cursors.Default; } catch { }
+            _mouseIn = want;
+            if (!want) { _hoverKey = ""; _pressedKey = ""; }
+            ApplyClickThrough(floating && cfg != null && cfg.Locked && !_tempMoveUnlock);
+            _forceAnim = true;
+        }
+
+        private void CaptureIslandDragAnchor()
+        {
+            _dragIslandAnchorValid = false;
+            if (_mode != "floating") return;
+            TaskbarLyricsConfig c = EnsureCfg();
+            if (!IsIslandPanelCfg(c)) return;
+            Rectangle exp, col;
+            GetIslandRects(c, out exp, out col);
+            _dragIslandAnchorX = col.X;
+            _dragIslandAnchorY = col.Y;
+            _dragIslandAnchorValid = true;
         }
 
         private void UpdateDragPosition(int nx, int ny)
@@ -4612,24 +5250,22 @@ namespace PeripheralBattery
             else if (_mode == "floating")
             {
                 TaskbarLyricsConfig bcfg = EnsureCfg();
+                Rectangle vsc = SystemInformation.VirtualScreen;
                 if (IsIslandPanelCfg(bcfg) && TaskbarLyricsConfig.NormalizeIslandCollapse(bcfg.IslandCollapse) == "ball")
                 {
                     // v18.53：悬浮球模式——拖动收起球移动球位；拖动展开卡片时同步移动球的锚点
-                    Rectangle work = Screen.PrimaryScreen.WorkingArea;
                     int d = (int)Math.Round(IslandBallSize * _scale);
                     int bx, by;
-                    if (_islandTarget >= 0.5f || _islandT >= 0.5f)
+                    if (_dragIslandAnchorValid)
                     {
-                        Rectangle oldExp, oldBall;
-                        GetIslandRects(bcfg, out oldExp, out oldBall);
-                        bx = oldBall.X + (nx - _startX);
-                        by = oldBall.Y + (ny - _startY);
+                        bx = _dragIslandAnchorX + (Cursor.Position.X - _downCursor.X);
+                        by = _dragIslandAnchorY + (Cursor.Position.Y - _downCursor.Y);
                     }
                     else { bx = nx; by = ny; }
-                    if (bx < work.Left + 4) bx = work.Left + 4;
-                    if (bx > work.Right - d - 4) bx = work.Right - d - 4;
-                    if (by < work.Top + 4) by = work.Top + 4;
-                    if (by > work.Bottom - d - 4) by = work.Bottom - d - 4;
+                    if (bx < vsc.Left + 4) bx = vsc.Left + 4;
+                    if (bx > vsc.Right - d - 4) bx = vsc.Right - d - 4;
+                    if (by < vsc.Top + 4) by = vsc.Top + 4;
+                    if (by > vsc.Bottom - d - 4) by = vsc.Bottom - d - 4;
                     bcfg.BallX = bx;
                     bcfg.BallY = by;
                     _lastSig = "";
@@ -4639,31 +5275,27 @@ namespace PeripheralBattery
                 }
                 if (IsIslandPanelCfg(bcfg) && TaskbarLyricsConfig.NormalizeIslandCollapse(bcfg.IslandCollapse) == "taskbar")
                 {
-                    // v18.57：任务栏胶囊停靠在任务栏内——拖动胶囊或展开面板时沿任务栏左右移动并吸附在任务栏上
-                    Rectangle tb = GetTaskbarRect();
-                    if (tb.Width > 80 && tb.Height > 8)
+                    // v18.69：胶囊与展开面板都可自由拖到桌面任意位置（X/Y 同时保存，不再限制在任务栏横轴）
+                    int cw = (int)Math.Round(IslandPillW * _scale), ch = (int)Math.Round(IslandPillH * _scale);
+                    if (cw > vsc.Width - 8) cw = Math.Max(120, vsc.Width - 8);
+                    if (ch > vsc.Height - 8) ch = Math.Max(28, vsc.Height - 8);
+                    int px, py;
+                    if (_dragIslandAnchorValid)
                     {
-                        int cw = (int)Math.Round(IslandPillW * _scale);
-                        if (cw > tb.Width - 8) cw = Math.Max(120, tb.Width - 8);
-                        int dx;
-                        if (_islandTarget >= 0.5f || _islandT >= 0.5f)
-                        {
-                            Rectangle oldExp, oldCol;
-                            GetIslandRects(bcfg, out oldExp, out oldCol);
-                            dx = oldCol.X + (nx - _startX);
-                        }
-                        else dx = nx;
-                        int minX = tb.Left + (int)Math.Round(4f * _scale);
-                        int maxX = tb.Right - cw - (int)Math.Round(4f * _scale);
-                        if (maxX < minX) maxX = minX;
-                        if (dx < minX) dx = minX;
-                        if (dx > maxX) dx = maxX;
-                        bcfg.IslandTaskbarX = dx;
-                        _lastSig = "";
-                        _forceAnim = true;
-                        Render(true);
-                        return;
+                        px = _dragIslandAnchorX + (Cursor.Position.X - _downCursor.X);
+                        py = _dragIslandAnchorY + (Cursor.Position.Y - _downCursor.Y);
                     }
+                    else { px = nx; py = ny; }
+                    if (px < vsc.Left + 4) px = vsc.Left + 4;
+                    if (px > vsc.Right - cw - 4) px = vsc.Right - cw - 4;
+                    if (py < vsc.Top + 4) py = vsc.Top + 4;
+                    if (py > vsc.Bottom - ch - 4) py = vsc.Bottom - ch - 4;
+                    bcfg.IslandTaskbarX = px;
+                    bcfg.IslandTaskbarY = py;
+                    _lastSig = "";
+                    _forceAnim = true;
+                    Render(true);
+                    return;
                 }
                 Rectangle vs = SystemInformation.VirtualScreen;
                 if (nx < vs.Left - _curW + 70) nx = vs.Left - _curW + 70;
@@ -4709,6 +5341,23 @@ namespace PeripheralBattery
             if (e.Button != MouseButtons.Left) return;
             _mouseIn = true;
             if (_dragLocked()) return;
+            if (_tempMoveUnlock && _mode == "floating")
+            {
+                // Alt 临时解除鼠标穿透：优先作为拖动把手，避免误触歌词条上的播放按钮
+                _pressedKey = "";
+                _hoverKey = "";
+                _down = true;
+                _dragging = false;
+                _seekDrag = false;
+                _openClickCandidate = false;
+                _ballClickCandidate = false;
+                _downPoint = e.Location;
+                _downCursor = Cursor.Position;
+                _startX = _curX;
+                _startY = _curY;
+                CaptureIslandDragAnchor();
+                return;
+            }
             string hk = HitAt(e.Location);
             _openClickCandidate = false;
             // v18.60：收起为悬浮球时，按下球体先作为可拖动/可点击的候选；松开未拖动则展开面板
@@ -4742,6 +5391,7 @@ namespace PeripheralBattery
                 _downCursor = Cursor.Position;
                 _startX = _curX;
                 _startY = _curY;
+                CaptureIslandDragAnchor();
                 return;
             }
             if (hk == "progress")
@@ -4770,6 +5420,7 @@ namespace PeripheralBattery
                 _downCursor = Cursor.Position;
                 _startX = _curX;
                 _startY = _curY;
+                CaptureIslandDragAnchor();
             }
         }
 
@@ -4799,6 +5450,8 @@ namespace PeripheralBattery
                 _down = false;
                 _ballClickCandidate = false;
                 _openClickCandidate = false;
+                // 拖动结束后若仍按着 Alt，不立刻再次进入临时解锁；等松开 Alt 后下次按住才重新生效
+                _altMoveSuppressed = true;
                 try { _state.SaveConfig(); } catch { }
                 _forceAnim = true;
                 Render(true);

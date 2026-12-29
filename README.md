@@ -5,17 +5,24 @@
 掌外把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义和缓存清理，集中在一个浅色液态玻璃风格的托盘工具里。无广告、无强制登录，配置与数据保存在本机程序目录的 `data` 文件夹。
 
 - 官网：<https://20200505-1.github.io/zhangwai/>
-- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.4/ZhangwaiHub-v1.0.4.zip>
+- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.5/ZhangwaiHub-v1.0.5.zip>
 - 问题反馈：<https://github.com/20200505-1/zhangwai/issues> ｜ <https://gitee.com/MrZhaoik/zhangwai/issues>
-- 当前版本：**v1.0.4**（2026-12-29）
+- 当前版本：**v1.0.5**（2026-12-29）
 
 ## 下载与升级
 
-1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.4.zip`。
+1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.5.zip`。
 2. 解压到任意目录，运行 `掌外.exe` 即可，无需安装。
 3. 升级时用新包覆盖程序文件；`data` 目录中的配置、设备资料、已安装插件与已接收文件保持不变。
 
 Windows 10 / 11（x64），依赖系统自带的 .NET Framework 4.x。
+
+## v1.0.5 更新
+
+- **问题反馈附带脱敏日志**：设置页「问题反馈」改为液态玻璃反馈窗口，填写问题描述后自动收集软件版本、系统环境、当前任务栏歌词 / 媒体会话状态、`poll.log` 末尾与关键错误行、崩溃记录、AirPods 引擎日志和配置摘要；自动隐藏用户名路径、MAC 地址、序列号、密码 / 令牌等敏感信息。
+- **一键反馈**：点击「附带日志并提交到 GitHub」会复制完整脱敏反馈内容并打开预填标题与诊断摘要的新建 Issue；完整日志包保存到 `data\feedback\ZhangwaiHub-feedback-时间.zip`，可直接拖入 Issue 附件；也可单独复制反馈内容或保存完整日志包。日志包只在本机生成，是否上传由用户决定。
+- **透明悬浮歌词点击 / 悬停修复**：背景不透明度设为 0 或使用透明歌词条时，悬浮歌词条与胶囊会铺设不可见的命中层，仍可悬停显示控制并点击暂停 / 播放、拖动，不再被 Windows 分层窗口穿透到任务栏。
+- **QQ 音乐等平台适配**：读取 SMTC 专辑封面并优先用于悬浮歌词与弹窗；在线歌词按当前播放平台优先匹配 QQ 音乐 / 酷狗音乐 / 网易云音乐，支持「歌名 - 歌手」标题清洗、QQ 音乐多进程窗口唤起与媒体键回退，非 QQ 来源仍自动回退网易云 / LRCLIB。
 
 ## v1.0.4 更新
 
@@ -42,6 +49,7 @@ v1.0.0 首个公开版本记录见 [CHANGELOG.md](CHANGELOG.md) 与随包 `使�
 - **任务栏歌词与灵动岛**：内嵌任务栏 / 沉浸任务栏 / Dock 栏 / 悬浮歌词四种模式；悬浮样式含透明歌词条、胶囊、灵动岛面板；播放控制、封面、逐字填充、超长歌词单向滚动；点击内嵌媒体卡弹出深色液态玻璃迷你播放器，支持三行歌词、进度条、可调透明度与本地收藏夹；识别 QQ 音乐、酷狗音乐、酷我音乐、网易云音乐等系统媒体会话，兼容 LxMine 同源歌词与封面。
 - **驱动与兼容目录**：按具体 VID:PID 统一匹配网页驱动、品牌官方入口与 BatteryHub / HeadsetControl 同类软件兼容参考；不自动安装第三方程序。
 - **外观与优化清理**：主题色、液态玻璃界面、自定义背景图、设置页流畅过渡动画；一键清理歌词封面缓存、运行日志、临时残留与过期系统临时文件。
+- **问题反馈与诊断日志**：设置页「问题反馈」可填写描述并附带自动脱敏的运行日志、崩溃记录、当前媒体会话与系统环境；一键复制脱敏反馈并预填 GitHub Issue，支持保存完整日志 zip 包。
 
 ## 截图
 

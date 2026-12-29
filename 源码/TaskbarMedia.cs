@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -10,6 +11,8 @@ using System.Threading;
 #if WINRT_MEDIA
 using Windows.Foundation;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
+using System.Runtime.InteropServices.WindowsRuntime;
 #endif
 #if UIA_LYRICS
 using System.Windows.Automation;
@@ -209,17 +212,28 @@ namespace PeripheralBattery
         public readonly string LxHash;
         public readonly string LxNumericId;
         public readonly string LxCoverUrl;
+        // v18.73：SMTC 媒体会话自带的专辑封面（QQ 音乐 / 网易云 / 酷狗 / 酷我 / 汽水等 Windows 10+ 播放器通用），优先于在线歌词库封面使用
+        public readonly byte[] Artwork;
 
         public TaskbarMediaSnapshot(bool lyricsOpen, string lyricsAppName, bool hasSession, bool playing,
             string title, string artist, string appId, long positionMs, long durationMs)
             : this(lyricsOpen, lyricsAppName, hasSession, playing, title, artist, appId, positionMs, durationMs,
-                "", "", "", "", "", "")
+                "", "", "", "", "", "", null)
         {
         }
 
         public TaskbarMediaSnapshot(bool lyricsOpen, string lyricsAppName, bool hasSession, bool playing,
             string title, string artist, string appId, long positionMs, long durationMs,
             string lxSource, string lxId, string lxMid, string lxHash, string lxNumericId, string lxCoverUrl)
+            : this(lyricsOpen, lyricsAppName, hasSession, playing, title, artist, appId, positionMs, durationMs,
+                lxSource, lxId, lxMid, lxHash, lxNumericId, lxCoverUrl, null)
+        {
+        }
+
+        public TaskbarMediaSnapshot(bool lyricsOpen, string lyricsAppName, bool hasSession, bool playing,
+            string title, string artist, string appId, long positionMs, long durationMs,
+            string lxSource, string lxId, string lxMid, string lxHash, string lxNumericId, string lxCoverUrl,
+            byte[] artwork)
         {
             LyricsOpen = lyricsOpen;
             LyricsAppName = lyricsAppName ?? "";
@@ -236,6 +250,7 @@ namespace PeripheralBattery
             LxHash = lxHash ?? "";
             LxNumericId = lxNumericId ?? "";
             LxCoverUrl = lxCoverUrl ?? "";
+            Artwork = artwork;
             CapturedUtcTicks = DateTime.UtcNow.Ticks;
         }
 
@@ -782,7 +797,13 @@ namespace PeripheralBattery
                         {
                             ThreadPool.QueueUserWorkItem(delegate
                             {
-                                try { WaitOp(op, 1500); } catch { }
+                                try
+                                {
+                                    // v18.73：QQ 音乐等平台偶发 SMTC 命令返回 false，此时回退标准媒体键，保证按钮有响应
+                                    bool ok = WaitOp(op, 500);
+                                    if (!ok) { string err2; MediaTransport.TrySend(MediaCommand.PlayPause, out err2); }
+                                }
+                                catch { }
                             });
                             return true;
                         }
@@ -811,7 +832,15 @@ namespace PeripheralBattery
                         IAsyncOperation<bool> op = s.TrySkipPreviousAsync();
                         if (op != null)
                         {
-                            ThreadPool.QueueUserWorkItem(delegate { try { WaitOp(op, 1500); } catch { } });
+                            ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                try
+                                {
+                                    bool ok = WaitOp(op, 500);
+                                    if (!ok) { string err2; MediaTransport.TrySend(MediaCommand.Previous, out err2); }
+                                }
+                                catch { }
+                            });
                             return true;
                         }
                     }
@@ -839,7 +868,15 @@ namespace PeripheralBattery
                         IAsyncOperation<bool> op = s.TrySkipNextAsync();
                         if (op != null)
                         {
-                            ThreadPool.QueueUserWorkItem(delegate { try { WaitOp(op, 1500); } catch { } });
+                            ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                try
+                                {
+                                    bool ok = WaitOp(op, 500);
+                                    if (!ok) { string err2; MediaTransport.TrySend(MediaCommand.Next, out err2); }
+                                }
+                                catch { }
+                            });
                             return true;
                         }
                     }
@@ -873,7 +910,7 @@ namespace PeripheralBattery
                 IAsyncOperation<bool> op = s.TryChangePlaybackPositionAsync(startTicks + positionMs * 10000L);
                 if (op != null)
                 {
-                    ThreadPool.QueueUserWorkItem(delegate { try { WaitOp(op, 1500); } catch { } });
+                    ThreadPool.QueueUserWorkItem(delegate { try { WaitOp(op, 800); } catch { } });
                     return true;
                 }
             }
@@ -894,7 +931,7 @@ namespace PeripheralBattery
                 {
                     case "moekoe": names = new[] { "MoeKoe Music", "MoeKoeMusic" }; break;
                     case "cloudmusic": names = new[] { "cloudmusic", "CloudMusic" }; break;
-                    case "qqmusic": names = new[] { "QQMusic", "QQMusicClient" }; break;
+                    case "qqmusic": names = new[] { "QQMusic", "QQMusicClient", "QQMusicMini" }; break;
                     case "kugou": names = new[] { "KuGou", "kugou" }; break;
                     case "kwmusic": names = new[] { "kwmusic", "KwMusic" }; break;
                     case "sodamusic": names = new[] { "SodaMusic", "sodamusic" }; break;
@@ -912,6 +949,9 @@ namespace PeripheralBattery
                     case "aimp": names = new[] { "AIMP" }; break;
                     default: names = new string[0]; break;
                 }
+                // v18.73：兼容 QQ 音乐等平台的多进程结构——主进程 MainWindowHandle 可能为零，逐个进程查找后
+                // 再回退到枚举该平台所有顶层可见窗口（取标题栏/面积最大的主窗口）并还原显示到前台。
+                System.Collections.Generic.List<int> targetPids = new System.Collections.Generic.List<int>();
                 for (int i = 0; i < names.Length; i++)
                 {
                     System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName(names[i]);
@@ -919,6 +959,7 @@ namespace PeripheralBattery
                     {
                         try
                         {
+                            targetPids.Add(ps[j].Id);
                             IntPtr h = ps[j].MainWindowHandle;
                             if (h != IntPtr.Zero)
                             {
@@ -929,6 +970,38 @@ namespace PeripheralBattery
                         }
                         catch { }
                         finally { try { ps[j].Dispose(); } catch { } }
+                    }
+                }
+                if (targetPids.Count > 0)
+                {
+                    IntPtr found = IntPtr.Zero;
+                    int foundArea = 0;
+                    EnumWindows(delegate(IntPtr h, IntPtr lParam)
+                    {
+                        try
+                        {
+                            if (!IsWindowVisible(h)) return true;
+                            uint pid;
+                            GetWindowThreadProcessId(h, out pid);
+                            if (!targetPids.Contains(unchecked((int)pid))) return true;
+                            RECT r;
+                            if (!GetWindowRect(h, out r)) return true;
+                            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+                            if (w < 200 || hh < 100) return true;
+                            StringBuilder tb = new StringBuilder(64);
+                            GetWindowTextW(h, tb, tb.Capacity);
+                            if (tb.Length == 0) return true;
+                            int area = w * hh;
+                            if (area > foundArea) { foundArea = area; found = h; }
+                        }
+                        catch { }
+                        return true;
+                    }, IntPtr.Zero);
+                    if (found != IntPtr.Zero)
+                    {
+                        ShowWindow(found, 9);
+                        SetForegroundWindow(found);
+                        return true;
                     }
                 }
             }
@@ -970,6 +1043,12 @@ namespace PeripheralBattery
                 _procNameCache[key] = result;
             }
             return result;
+        }
+
+        /// <summary>v18.73：对外暴露平台归一化（供歌词库按当前播放平台优先匹配同源歌词）。</summary>
+        public static string PlatformKey(string appId)
+        {
+            return MusicAppKey(appId);
         }
 
         /// <summary>
@@ -1190,6 +1269,10 @@ private static void MonitorLoop()
             string lastTrackKey = "";
             bool audioSeen = false;
             int silentCycles = 0;
+            // v18.73：SMTC 专辑封面缓存（随曲目切换重新读取，用于 QQ 音乐/网易云/酷狗等平台封面）
+            byte[] cachedArtwork = null;
+            string artworkTrackKey = "";
+            DateTime lastThumbTry = DateTime.MinValue;
             LxMineMediaState lastBridge = null;
             DateTime lastBridgeAt = DateTime.MinValue;
             // v18.68.7：桌面歌词窗口扫描（EnumWindows + 进程/标题查询）改为低频缓存，
@@ -1448,6 +1531,9 @@ private static void MonitorLoop()
                         lastPropsTry = DateTime.MinValue;
                         audioSeen = false;
                         silentCycles = 0;
+                        cachedArtwork = null;
+                        artworkTrackKey = "";
+                        lastThumbTry = DateTime.MinValue;
                     }
 
                     bool playing = false;
@@ -1516,9 +1602,25 @@ private static void MonitorLoop()
                             GlobalSystemMediaTransportControlsSessionMediaProperties mp = WaitOp(pop, 450);
                             if (mp != null)
                             {
-                                cachedTitle = mp.Title ?? "";
-                                cachedArtist = mp.Artist ?? "";
+                                string nt = (mp.Title ?? "").Trim();
+                                string na = (mp.Artist ?? "").Trim();
+                                NormalizeSmtcTitleArtist(ref nt, ref na);
+                                cachedTitle = nt;
+                                cachedArtist = na;
                                 propsSessionId = sid;
+                                // 同一首曲目只读取一次缩略图；QQ 音乐/网易云/酷狗等平台通常通过 SMTC 暴露官方专辑封面
+                                string artKey = cachedTitle + "\u0001" + cachedArtist;
+                                if (artKey != artworkTrackKey)
+                                {
+                                    artworkTrackKey = artKey;
+                                    cachedArtwork = null;
+                                    lastThumbTry = DateTime.MinValue;
+                                }
+                                if (cachedArtwork == null && (DateTime.UtcNow - lastThumbTry).TotalMilliseconds > 1500)
+                                {
+                                    lastThumbTry = DateTime.UtcNow;
+                                    try { cachedArtwork = ReadThumbnailBytes(mp, 700); } catch { cachedArtwork = null; }
+                                }
                             }
                         }
                         catch { }
@@ -1577,7 +1679,8 @@ private static void MonitorLoop()
                         : FriendlyMusicAppName(sid);
                     _targetSession = chosen;
                     _snapshot = new TaskbarMediaSnapshot(lw.Found, appLabel, true, playing,
-                        cachedTitle, cachedArtist, sid, posMs, durMs);
+                        cachedTitle, cachedArtist, sid, posMs, durMs,
+                        "", "", "", "", "", "", cachedArtwork);
                 }
                 catch
                 {
@@ -1622,6 +1725,72 @@ private static void MonitorLoop()
             catch { }
             return default(T);
         }
+
+        private static byte[] ReadThumbnailBytes(GlobalSystemMediaTransportControlsSessionMediaProperties mp, int timeoutMs)
+        {
+            try
+            {
+                if (mp == null) return null;
+                IRandomAccessStreamReference th = mp.Thumbnail;
+                if (th == null) return null;
+                IAsyncOperation<IRandomAccessStreamWithContentType> op = th.OpenReadAsync();
+                IRandomAccessStreamWithContentType stream = WaitOp(op, timeoutMs);
+                if (stream == null) return null;
+                DataReader reader = null;
+                try
+                {
+                    reader = new DataReader(stream.GetInputStreamAt(0));
+                    reader.InputStreamOptions = InputStreamOptions.Partial;
+                    uint loaded = WaitOp(reader.LoadAsync(1024 * 1024), timeoutMs);
+                    if (loaded > 512 && loaded <= 4 * 1024 * 1024)
+                    {
+                        byte[] data = new byte[loaded];
+                        reader.ReadBytes(data);
+                        return data;
+                    }
+                }
+                finally
+                {
+                    try { if (reader != null) reader.Dispose(); } catch { }
+                    try { stream.Dispose(); } catch { }
+                }
+            }
+            catch { }
+            return null;
+        }
 #endif
+
+        /// <summary>
+        /// v18.73：规范化各音乐平台通过 SMTC 上报的曲名/歌手。部分版本 QQ 音乐等会把「歌名 - 歌手」
+        /// 塞进 Title 且 Artist 为空，或附带「- QQ音乐」平台后缀；这里拆开并清掉，保证歌词搜索与显示正确。
+        /// </summary>
+        private static void NormalizeSmtcTitleArtist(ref string title, ref string artist)
+        {
+            title = (title ?? "").Trim();
+            artist = (artist ?? "").Trim();
+            string[] suffix = new string[] { " - QQ音乐", " - 网易云音乐", " - 酷狗音乐", " - 酷我音乐", " - 汽水音乐", " - Spotify", " - Apple Music" };
+            for (int i = 0; i < suffix.Length; i++)
+            {
+                if (title.Length > suffix[i].Length && title.EndsWith(suffix[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    title = title.Substring(0, title.Length - suffix[i].Length).Trim();
+                    break;
+                }
+            }
+            if (artist.Length == 0 && title.Length > 0)
+            {
+                int sep = title.LastIndexOf(" - ", StringComparison.Ordinal);
+                if (sep > 0 && sep + 3 < title.Length)
+                {
+                    string left = title.Substring(0, sep).Trim();
+                    string right = title.Substring(sep + 3).Trim();
+                    if (left.Length > 0 && right.Length > 0 && right.Length <= 80)
+                    {
+                        title = left;
+                        artist = right;
+                    }
+                }
+            }
+        }
     }
 }

@@ -4,14 +4,16 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace PeripheralBattery
 {
     /// <summary>
     /// 任务栏内嵌媒体卡片点击后弹出的紧凑音乐卡片：
-    /// 深色液态玻璃底 + 圆角封面 + 歌名/歌手 + 当前歌词 + 进度/时间 + 收藏/上一首/播放/下一首/输出。
-    /// 独立分层窗口，不抢焦点；透明度从 TaskbarLyricsConfig.PopupOpacity 读取。
+    /// 毛玻璃液态玻璃底（显示前抓取弹窗背后屏幕并重度模糊）+ 圆角封面 + 歌名/歌手
+    /// + 三行歌词（当前句逐字高亮）+ 进度/时间 + 收藏/上一首/播放/下一首/音量输出。
+    /// 独立分层窗口，不抢焦点；背景浓度从 TaskbarLyricsConfig.PopupOpacity 读取。
     /// </summary>
     public sealed class TaskbarLyricsPopup : Form
     {
@@ -24,6 +26,7 @@ namespace PeripheralBattery
         private const float CardW = 460f;
         private const float CardH = 310f;
         private const float CardMargin = 10f;
+        private const string FontFamily = "Microsoft YaHei UI";
 
         private readonly Timer _timer;
         private readonly List<Hit> _hits = new List<Hit>();
@@ -55,6 +58,11 @@ namespace PeripheralBattery
         private readonly Dictionary<string, float> _pressAnim = new Dictionary<string, float>();
         private Bitmap _sceneCache;
         private string _sceneCacheSig = "";
+        private Bitmap _backdrop;
+        private Rectangle _backdropBounds = Rectangle.Empty;
+        private int _backdropSeq;
+        private Bitmap _glass;
+        private string _glassKey = "";
         private bool _fav;
         private string _favKey = "";
         private float _favPop;
@@ -67,7 +75,22 @@ namespace PeripheralBattery
         private long _seekPreviewMs = -1;
         private RectangleF _seekRect = RectangleF.Empty;
         private string _lastSig = "";
-        private Font _fTitle, _fArtist, _fLyric, _fLyricCur, _fTime;
+
+        // GDI 提示字形（与任务栏内嵌卡同源：TrueType 提示轮廓转灰度蒙版，避免分层窗口上的彩边/发虚）
+        private Font _gdiTitle, _gdiArtist, _gdiLyric, _gdiLyricCur, _gdiTime, _gdiToast;
+        private float _fontScale;
+        private readonly Dictionary<string, Bitmap> _gdiMaskCache = new Dictionary<string, Bitmap>();
+        private readonly Dictionary<string, Bitmap> _gdiColorCache = new Dictionary<string, Bitmap>();
+        private const TextFormatFlags GdiTextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct GdiLogFont
+        {
+            public int lfHeight, lfWidth, lfEscapement, lfOrientation, lfWeight;
+            public byte lfItalic, lfUnderline, lfStrikeOut, lfCharSet, lfOutPrecision, lfClipPrecision, lfQuality, lfPitchAndFamily;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string lfFaceName;
+        }
 
         public TaskbarLyricsPopup(Action<string> onAction, Action<long> onSeek, Action onOutput, Action onFavorites)
         {
@@ -152,6 +175,9 @@ namespace PeripheralBattery
                 UpdateWindowBounds();
                 if (_winBounds.Width > 0)
                 {
+                    // 显示前抓取弹窗背后的桌面并做模糊烘焙，窗体弹出后直接当磨砂玻璃底用
+                    CaptureBackdrop();
+                    ClearSceneCache();
                     Bounds = _winBounds;
                     Show();
                 }
@@ -246,29 +272,372 @@ namespace PeripheralBattery
             return res;
         }
 
+        // ───────────────────────── 字体 / GDI 文字 ─────────────────────────
+
         private void RebuildFontsIfNeeded()
         {
-            if (_fTitle != null && Math.Abs(_fontScale - _scale) < 0.01f) return;
+            if (_gdiTitle != null && Math.Abs(_fontScale - _scale) < 0.01f) return;
             _fontScale = _scale;
             DisposeFonts();
             float s = _scale;
-            _fTitle = new Font("Microsoft YaHei UI", 17.4f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            _fArtist = new Font("Microsoft YaHei UI", 12.4f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            _fLyric = new Font("Microsoft YaHei UI", 12.8f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            _fLyricCur = new Font("Microsoft YaHei UI", 15.8f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            _fTime = new Font("Microsoft YaHei UI", 11.8f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            _gdiTitle = CreateGdiFont(18f * s, 700);
+            _gdiArtist = CreateGdiFont(13f * s, 400);
+            _gdiLyric = CreateGdiFont(13f * s, 400);
+            _gdiLyricCur = CreateGdiFont(17.6f * s, 700);
+            _gdiTime = CreateGdiFont(12f * s, 400);
+            _gdiToast = CreateGdiFont(12.6f * s, 600);
         }
 
-        private float _fontScale;
+        /// <summary>按精确像素高度 + 字重创建 GDI 字体（lfQuality=5 ClearType），用于渲染提示后的字形蒙版。</summary>
+        private Font CreateGdiFont(float px, int weight)
+        {
+            GdiLogFont lf = new GdiLogFont();
+            lf.lfHeight = -(int)Math.Round(px);
+            lf.lfWeight = weight;
+            lf.lfCharSet = 1;
+            lf.lfQuality = 5; // CLEARTYPE_QUALITY
+            lf.lfFaceName = FontFamily;
+            try { return Font.FromLogFont(lf); }
+            catch { return new Font(FontFamily, px, weight >= 600 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
+        }
+
+        private void ClearGdiCaches()
+        {
+            foreach (Bitmap b in _gdiMaskCache.Values) { try { b.Dispose(); } catch { } }
+            _gdiMaskCache.Clear();
+            foreach (Bitmap b in _gdiColorCache.Values) { try { b.Dispose(); } catch { } }
+            _gdiColorCache.Clear();
+        }
+
         private void DisposeFonts()
         {
-            try { if (_fTitle != null) _fTitle.Dispose(); } catch { }
-            try { if (_fArtist != null) _fArtist.Dispose(); } catch { }
-            try { if (_fLyric != null) _fLyric.Dispose(); } catch { }
-            try { if (_fLyricCur != null) _fLyricCur.Dispose(); } catch { }
-            try { if (_fTime != null) _fTime.Dispose(); } catch { }
-            _fTitle = null; _fArtist = null; _fLyric = null; _fLyricCur = null; _fTime = null;
+            ClearGdiCaches();
+            try { if (_gdiTitle != null) _gdiTitle.Dispose(); } catch { }
+            try { if (_gdiArtist != null) _gdiArtist.Dispose(); } catch { }
+            try { if (_gdiLyric != null) _gdiLyric.Dispose(); } catch { }
+            try { if (_gdiLyricCur != null) _gdiLyricCur.Dispose(); } catch { }
+            try { if (_gdiTime != null) _gdiTime.Dispose(); } catch { }
+            try { if (_gdiToast != null) _gdiToast.Dispose(); } catch { }
+            _gdiTitle = null; _gdiArtist = null; _gdiLyric = null; _gdiLyricCur = null; _gdiTime = null; _gdiToast = null;
         }
+
+        private static string GdiFontKey(Font font)
+        {
+            return font.Name + "|" + font.SizeInPoints.ToString("F2") + "|" + font.Style + "|" + font.Height;
+        }
+
+        /// <summary>GDI 渲染单行文字到黑底并取亮度为 alpha 蒙版（保留 TrueType 提示的锐利轮廓，不带子像素彩边）。</summary>
+        private Bitmap GetGdiMask(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return null;
+            string key = GdiFontKey(font) + "|" + text;
+            Bitmap cached;
+            if (_gdiMaskCache.TryGetValue(key, out cached)) return cached;
+            if (_gdiMaskCache.Count > 64) ClearGdiCaches();
+            Size sz = TextRenderer.MeasureText(text, font, new Size(4000, 200), GdiTextFlags);
+            int w = Math.Max(1, sz.Width + 4), h = Math.Max(1, sz.Height + 4);
+            Bitmap raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (Graphics rg = Graphics.FromImage(raw))
+            {
+                rg.Clear(Color.Black);
+                TextRenderer.DrawText(rg, text, font, new Point(1, 0), Color.White, Color.Black, GdiTextFlags);
+            }
+            Bitmap mask = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            BitmapData md = raw.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            BitmapData ad = mask.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            byte[] row = new byte[md.Stride];
+            byte[] outRow = new byte[ad.Stride];
+            for (int y = 0; y < h; y++)
+            {
+                Marshal.Copy(md.Scan0 + y * md.Stride, row, 0, md.Stride);
+                for (int x = 0; x < w; x++)
+                {
+                    int cov = (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]) / 3;
+                    if (cov > 255) cov = 255;
+                    outRow[x * 4] = 255; outRow[x * 4 + 1] = 255; outRow[x * 4 + 2] = 255; outRow[x * 4 + 3] = (byte)cov;
+                }
+                Marshal.Copy(outRow, 0, ad.Scan0 + y * ad.Stride, ad.Stride);
+            }
+            raw.UnlockBits(md); mask.UnlockBits(ad); raw.Dispose();
+            _gdiMaskCache[key] = mask;
+            return mask;
+        }
+
+        /// <summary>把字形蒙版上色（支持水平渐变）并缓存；alphaMul 控制整体透明度。</summary>
+        private Bitmap GetGdiColored(string text, Font font, Color c1, Color c2, int alphaMul)
+        {
+            if (string.IsNullOrEmpty(text) || font == null || alphaMul <= 0) return null;
+            string key = GdiFontKey(font) + "|" + text + "|" + c1.ToArgb() + "|" + c2.ToArgb() + "|" + alphaMul;
+            Bitmap cached;
+            if (_gdiColorCache.TryGetValue(key, out cached)) return cached;
+            Bitmap mask = GetGdiMask(text, font);
+            if (mask == null) return null;
+            int w = mask.Width, h = mask.Height;
+            Bitmap res = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            BitmapData md = mask.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            BitmapData rd = res.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            byte[] row = new byte[md.Stride], outRow = new byte[rd.Stride];
+            for (int y = 0; y < h; y++)
+            {
+                Marshal.Copy(md.Scan0 + y * md.Stride, row, 0, md.Stride);
+                for (int x = 0; x < w; x++)
+                {
+                    int cov = row[x * 4 + 3];
+                    float t = w > 1 ? x / (float)(w - 1) : 0f;
+                    int r = (int)Math.Round(c1.R + (c2.R - c1.R) * t);
+                    int gg = (int)Math.Round(c1.G + (c2.G - c1.G) * t);
+                    int b = (int)Math.Round(c1.B + (c2.B - c1.B) * t);
+                    outRow[x * 4] = (byte)b; outRow[x * 4 + 1] = (byte)gg; outRow[x * 4 + 2] = (byte)r;
+                    outRow[x * 4 + 3] = (byte)(cov * alphaMul / 255);
+                }
+                Marshal.Copy(outRow, 0, rd.Scan0 + y * rd.Stride, rd.Stride);
+            }
+            mask.UnlockBits(md); res.UnlockBits(rd);
+            if (_gdiColorCache.Count > 220)
+            {
+                foreach (Bitmap b in _gdiColorCache.Values) { try { b.Dispose(); } catch { } }
+                _gdiColorCache.Clear();
+            }
+            _gdiColorCache[key] = res;
+            return res;
+        }
+
+        private static int MeasureGdiWidth(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return 0;
+            return TextRenderer.MeasureText(text, font, new Size(4000, 200), GdiTextFlags).Width;
+        }
+
+        private string FitGdiText(string text, Font font, float maxWidth)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return "";
+            if (MeasureGdiWidth(text, font) <= maxWidth + 0.25f) return text;
+            for (int len = text.Length - 1; len > 0; len--)
+            {
+                string t = text.Substring(0, len).TrimEnd() + "…";
+                if (MeasureGdiWidth(t, font) <= maxWidth + 0.25f) return t;
+            }
+            return "…";
+        }
+
+        /// <summary>用 GDI 提示字形绘制单行文字，返回实际字宽。</summary>
+        private float DrawGdiText(Graphics g, string text, Font font, Color color, RectangleF rect, StringAlignment align, float s, int shadowAlpha, bool fit)
+        {
+            if (string.IsNullOrEmpty(text) || font == null || color.A <= 0) return 0f;
+            if (fit) text = FitGdiText(text, font, rect.Width);
+            if (text.Length == 0) return 0f;
+            Bitmap mask = GetGdiMask(text, font);
+            if (mask == null) return 0f;
+            float w = mask.Width - 3f, h = mask.Height - 3f;
+            float x = rect.X;
+            if (align == StringAlignment.Center) x = rect.X + (rect.Width - w) / 2f;
+            else if (align == StringAlignment.Far) x = rect.Right - w;
+            float y = rect.Y + (rect.Height - h) / 2f;
+            int ix = (int)Math.Round(x), iy = (int)Math.Round(y);
+            int off = Math.Max(1, (int)Math.Round(s));
+            if (shadowAlpha > 0 && color.A >= 24)
+            {
+                int sa = shadowAlpha * color.A / 255;
+                Bitmap sh = GetGdiColored(text, font, Color.Black, Color.Black, sa);
+                if (sh != null) g.DrawImageUnscaled(sh, ix - 1 + off, iy - 1 + off);
+            }
+            Bitmap col = GetGdiColored(text, font, color, color, color.A);
+            if (col != null) g.DrawImageUnscaled(col, ix - 1, iy - 1);
+            return w;
+        }
+
+        /// <summary>当前句逐字高亮：底字柔和灰蓝，已唱部分按进度整像素裁剪，已唱/未唱分区各画一次避免边缘叠光。</summary>
+        private void DrawGdiLyricFill(Graphics g, string text, Font font, RectangleF rect, float progress, float s)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return;
+            text = FitGdiText(text, font, rect.Width);
+            if (text.Length == 0) return;
+            Bitmap mask = GetGdiMask(text, font);
+            if (mask == null) return;
+            float fullW = mask.Width - 3f;
+            float h = mask.Height - 3f;
+            float x = rect.X + (rect.Width - fullW) / 2f;
+            float y = rect.Y + (rect.Height - h) / 2f;
+            int ix = (int)Math.Round(x), iy = (int)Math.Round(y);
+            int totalX = ix - 1, totalY = iy - 1, totalW = mask.Width, totalH = mask.Height;
+            float p = Math.Max(0f, Math.Min(1f, progress));
+            int off = Math.Max(1, (int)Math.Round(s));
+            Bitmap sh = GetGdiColored(text, font, Color.Black, Color.Black, 110);
+            if (sh != null) g.DrawImageUnscaled(sh, totalX + off, totalY + off);
+
+            Color played = Color.FromArgb(255, 252, 253, 255);
+            Color playedEnd = Color.FromArgb(255, 230, 241, 255);
+            Color rest = Color.FromArgb(132, 206, 220, 242);
+
+            if (p <= 0.001f)
+            {
+                Bitmap rb0 = GetGdiColored(text, font, rest, rest, rest.A);
+                if (rb0 != null) g.DrawImageUnscaled(rb0, totalX, totalY);
+                return;
+            }
+            if (p >= 0.999f)
+            {
+                Bitmap pb0 = GetGdiColored(text, font, played, playedEnd, 255);
+                if (pb0 != null) g.DrawImageUnscaled(pb0, totalX, totalY);
+                return;
+            }
+
+            Bitmap rb = GetGdiColored(text, font, rest, rest, rest.A);
+            Bitmap pb = GetGdiColored(text, font, played, playedEnd, 255);
+            int cut = totalX + (int)Math.Round(fullW * p);
+            if (rb != null && cut < totalX + totalW)
+            {
+                GraphicsState stR = g.Save();
+                g.SetClip(new Rectangle(cut, totalY - 2, totalX + totalW - cut, totalH + 4), CombineMode.Intersect);
+                g.DrawImageUnscaled(rb, totalX, totalY);
+                g.Restore(stR);
+            }
+            if (pb != null && cut > totalX)
+            {
+                GraphicsState stP = g.Save();
+                g.SetClip(new Rectangle(totalX, totalY - 2, cut - totalX, totalH + 4), CombineMode.Intersect);
+                g.DrawImageUnscaled(pb, totalX, totalY);
+                g.Restore(stP);
+            }
+        }
+
+        private static void DrawMaskFaded(Graphics g, Bitmap bmp, int x, int y, float opacity)
+        {
+            if (bmp == null) return;
+            if (opacity >= 0.995f) { g.DrawImageUnscaled(bmp, x, y); return; }
+            using (ImageAttributes ia = new ImageAttributes())
+            {
+                ColorMatrix cm = new ColorMatrix();
+                cm.Matrix33 = Math.Max(0f, Math.Min(1f, opacity));
+                ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                g.DrawImage(bmp, new Rectangle(x, y, bmp.Width, bmp.Height), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+            }
+        }
+
+        // ───────────────────────── 毛玻璃背景 ─────────────────────────
+
+        private void ClearBackdrop()
+        {
+            if (_backdrop != null) { try { _backdrop.Dispose(); } catch { } _backdrop = null; }
+            _backdropBounds = Rectangle.Empty;
+            _backdropSeq++;
+            ClearGlassCache();
+        }
+
+        private void ClearGlassCache()
+        {
+            if (_glass != null) { try { _glass.Dispose(); } catch { } _glass = null; }
+            _glassKey = "";
+        }
+
+        /// <summary>抓取弹窗目标区域的屏幕内容并重度模糊，作为磨砂玻璃的透过底色（避免背后文字直接透出干扰阅读）。</summary>
+        private void CaptureBackdrop()
+        {
+            ClearBackdrop();
+            if (_winBounds.Width <= 0 || _winBounds.Height <= 0) return;
+            try
+            {
+                int w = _winBounds.Width, h = _winBounds.Height;
+                using (Bitmap shot = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(shot))
+                    {
+                        g.CopyFromScreen(_winBounds.X, _winBounds.Y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                    }
+                    int sw = Math.Max(8, w / 16), sh = Math.Max(6, h / 16);
+                    using (Bitmap small = new Bitmap(sw, sh, PixelFormat.Format32bppArgb))
+                    {
+                        using (Graphics sg = Graphics.FromImage(small))
+                        {
+                            sg.CompositingMode = CompositingMode.SourceCopy;
+                            sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            sg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            sg.CompositingQuality = CompositingQuality.HighQuality;
+                            using (ImageAttributes ia = new ImageAttributes())
+                            {
+                                ia.SetWrapMode(WrapMode.TileFlipXY);
+                                sg.DrawImage(shot, new Rectangle(0, 0, sw, sh), 0, 0, w, h, GraphicsUnit.Pixel, ia);
+                            }
+                        }
+                        BoxBlurBitmap(small, 2, 3);
+                        Bitmap blur = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                        using (Graphics bg = Graphics.FromImage(blur))
+                        {
+                            bg.CompositingMode = CompositingMode.SourceCopy;
+                            bg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            bg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            bg.CompositingQuality = CompositingQuality.HighQuality;
+                            using (ImageAttributes ia = new ImageAttributes())
+                            {
+                                ia.SetWrapMode(WrapMode.TileFlipXY);
+                                bg.DrawImage(small, new Rectangle(0, 0, w, h), 0, 0, sw, sh, GraphicsUnit.Pixel, ia);
+                            }
+                        }
+                        _backdrop = blur;
+                        _backdropBounds = _winBounds;
+                        _backdropSeq++;
+                    }
+                }
+            }
+            catch { _backdrop = null; _backdropBounds = Rectangle.Empty; }
+        }
+
+        /// <summary>小尺寸位图上的可分离盒式模糊（多趟近似高斯）。</summary>
+        private static void BoxBlurBitmap(Bitmap bmp, int radius, int passes)
+        {
+            if (bmp == null || radius < 1 || passes < 1) return;
+            int w = bmp.Width, h = bmp.Height;
+            if (w < 2 || h < 2) return;
+            BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = bd.Stride;
+                byte[] buf = new byte[stride * h];
+                byte[] tmp = new byte[stride * h];
+                Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
+                int win = radius * 2 + 1;
+                for (int pass = 0; pass < passes; pass++)
+                {
+                    for (int y = 0; y < h; y++)
+                    {
+                        int row = y * stride;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int sb = 0, sg = 0, sr = 0;
+                            for (int k = -radius; k <= radius; k++)
+                            {
+                                int xx = x + k;
+                                if (xx < 0) xx = 0; else if (xx >= w) xx = w - 1;
+                                int i = row + xx * 4;
+                                sb += buf[i]; sg += buf[i + 1]; sr += buf[i + 2];
+                            }
+                            int o = row + x * 4;
+                            tmp[o] = (byte)(sb / win); tmp[o + 1] = (byte)(sg / win); tmp[o + 2] = (byte)(sr / win); tmp[o + 3] = 255;
+                        }
+                    }
+                    for (int y = 0; y < h; y++)
+                    {
+                        for (int x = 0; x < w; x++)
+                        {
+                            int sb = 0, sg = 0, sr = 0;
+                            for (int k = -radius; k <= radius; k++)
+                            {
+                                int yy = y + k;
+                                if (yy < 0) yy = 0; else if (yy >= h) yy = h - 1;
+                                int i = yy * stride + x * 4;
+                                sb += tmp[i]; sg += tmp[i + 1]; sr += tmp[i + 2];
+                            }
+                            int o = y * stride + x * 4;
+                            buf[o] = (byte)(sb / win); buf[o + 1] = (byte)(sg / win); buf[o + 2] = (byte)(sr / win); buf[o + 3] = 255;
+                        }
+                    }
+                }
+                Marshal.Copy(buf, 0, bd.Scan0, buf.Length);
+            }
+            finally { bmp.UnlockBits(bd); }
+        }
+
+        // ───────────────────────── 窗口定位 / 动画循环 ─────────────────────────
 
         private void UpdateWindowBounds()
         {
@@ -435,6 +804,7 @@ namespace PeripheralBattery
         {
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
             bool has = sn.HasSession;
+            bool playing = has && sn.Playing;
             long pos = _seekDrag && _seekPreviewMs >= 0 ? _seekPreviewMs : _positionMs;
             int op = _cfg != null ? Math.Max(0, Math.Min(100, _cfg.PopupOpacity)) : 86;
             return (int)Math.Round(_scale * 100f) + "|" + op + "|"
@@ -444,16 +814,12 @@ namespace PeripheralBattery
                 + ((int)Math.Round(_lyricProgressNow * 200f)).ToString() + "|"
                 + (sn.DurationMs > 0 ? (pos * 500L / sn.DurationMs).ToString() : "0") + "|"
                 + (sn.DurationMs > 0 ? (pos / 1000L).ToString() : "0") + "|"
+                + (playing ? ((Environment.TickCount / 33) & 0x3FF).ToString() : "-") + "|"
                 + (_fav ? "1" : "0") + "|" + ((int)Math.Round(_favPop * 100f)) + "|"
                 + _toastText + "|" + ((int)Math.Round(ToastOpacity() * 24f)) + "|"
                 + _hoverKey + "|" + _pressedKey + "|"
                 + TableSig(_hoverAnim) + "|" + TableSig(_pressAnim) + "|"
                 + (_coverTrackKey ?? "") + "|" + (_seekDrag ? "s" : "");
-        }
-
-        private string BuildSig()
-        {
-            return (int)Math.Round(_t * 1000f) + "|" + BuildSceneSig();
         }
 
         private void ClearSceneCache()
@@ -606,11 +972,38 @@ namespace PeripheralBattery
             return Color.FromArgb(baseColor.A, Math.Max(0, Math.Min(255, r)), Math.Max(0, Math.Min(255, gg)), Math.Max(0, Math.Min(255, b)));
         }
 
+        private static int ScaleA(int a, float f)
+        {
+            int v = (int)Math.Round(a * f);
+            if (v < 0) return 0;
+            if (v > 255) return 255;
+            return v;
+        }
+
+        /// <summary>径向柔光（中心色 → 边缘透明，无椭圆硬边和斜向条带）。</summary>
+        private static void FillRadialGlow(Graphics g, RectangleF rect, Color center, Color edge)
+        {
+            if (rect.Width <= 1f || rect.Height <= 1f) return;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddEllipse(rect);
+                using (PathGradientBrush b = new PathGradientBrush(p))
+                {
+                    b.CenterColor = center;
+                    Color[] surround = new Color[p.PointCount];
+                    for (int i = 0; i < surround.Length; i++) surround[i] = edge;
+                    b.SurroundColors = surround;
+                    b.CenterPoint = new PointF(rect.X + rect.Width / 2f, rect.Y + rect.Height / 2f);
+                    g.FillPath(b, p);
+                }
+            }
+        }
+
         private void DrawScene(Graphics g, int W, int H)
         {
             float s = _scale;
             RectangleF r = new RectangleF(CardMargin * s, CardMargin * s, CardW * s, CardH * s);
-            float radius = 27f * s;
+            float radius = 26f * s;
             float op = _cfg != null ? Math.Max(0, Math.Min(100, _cfg.PopupOpacity)) / 100f : 0.86f;
             TaskbarMediaSnapshot sn = _snap ?? TaskbarMediaSnapshot.Empty;
             bool has = sn.HasSession;
@@ -618,130 +1011,113 @@ namespace PeripheralBattery
             _hits.Clear();
             _seekRect = RectangleF.Empty;
 
-            DrawGlass(g, r, radius, op, s);
+            DrawGlass(g, r, radius, op, s, W, H);
 
-            float pad = 22f * s;
-            // 顶部：封面略收小，歌名 / 歌手分两行；给下方多行歌词腾出空间
-            float coverD = 78f * s;
-            RectangleF coverR = new RectangleF(r.X + pad, r.Y + 18f * s, coverD, coverD);
-            DrawCoverArt(g, coverR, 16f * s, has, s);
+            float pad = 24f * s;
+            // ── 顶部：封面 + 歌名/歌手 + 右上角均衡器 ──
+            float coverD = 80f * s;
+            RectangleF coverR = new RectangleF(r.X + pad, r.Y + 20f * s, coverD, coverD);
+            DrawCoverArt(g, coverR, 18f * s, has && _cover != null, s);
 
-            float waveW = 28f * s;
-            RectangleF waveR = new RectangleF(r.Right - pad - waveW, r.Y + 22f * s, waveW, 22f * s);
-            DrawWaveform(g, waveR, playing, s);
+            float waveW = 32f * s;
+            RectangleF waveR = new RectangleF(r.Right - pad - waveW, r.Y + 30f * s, waveW, 22f * s);
+            DrawWaveform(g, waveR, playing, has, s);
 
             float infoX = coverR.Right + 16f * s;
-            float infoR = waveR.X - 10f * s;
+            float infoR = waveR.X - 12f * s;
             float infoW = Math.Max(60f * s, infoR - infoX);
             if (has)
             {
                 string title = string.IsNullOrEmpty(sn.Title) ? "未知歌曲" : sn.Title;
                 string artist = (sn.Artist ?? "").Trim();
-                DrawTrim(g, title, _fTitle, Color.FromArgb(255, 250, 250, 252),
-                    new RectangleF(infoX, coverR.Y + 10f * s, infoW, 27f * s), StringAlignment.Near);
-                DrawTrim(g, artist.Length > 0 ? artist : "未知歌手", _fArtist, Color.FromArgb(208, 214, 228, 244),
-                    new RectangleF(infoX, coverR.Y + 38f * s, infoW, 20f * s), StringAlignment.Near);
+                DrawGdiText(g, title, _gdiTitle, Color.FromArgb(255, 252, 253, 255),
+                    new RectangleF(infoX, coverR.Y + 8f * s, infoW, 28f * s), StringAlignment.Near, s, 115, true);
+                DrawGdiText(g, artist.Length > 0 ? artist : "未知歌手", _gdiArtist, Color.FromArgb(200, 202, 210, 222),
+                    new RectangleF(infoX, coverR.Y + 39f * s, infoW, 22f * s), StringAlignment.Near, s, 70, true);
             }
             else
             {
-                DrawTrim(g, "暂无播放", _fTitle, Color.FromArgb(255, 250, 250, 252),
-                    new RectangleF(infoX, coverR.Y + 10f * s, infoW, 27f * s), StringAlignment.Near);
-                DrawTrim(g, "打开音乐软件即可显示歌词", _fArtist, Color.FromArgb(208, 214, 228, 244),
-                    new RectangleF(infoX, coverR.Y + 38f * s, infoW, 20f * s), StringAlignment.Near);
+                DrawGdiText(g, "暂无播放", _gdiTitle, Color.FromArgb(255, 252, 253, 255),
+                    new RectangleF(infoX, coverR.Y + 8f * s, infoW, 28f * s), StringAlignment.Near, s, 115, false);
+                DrawGdiText(g, "打开音乐软件即可显示歌词", _gdiArtist, Color.FromArgb(200, 202, 210, 222),
+                    new RectangleF(infoX, coverR.Y + 39f * s, infoW, 22f * s), StringAlignment.Near, s, 70, true);
             }
-            AddHit("open", new RectangleF(r.X + pad * 0.5f, r.Y + 8f * s, r.Width - pad, 92f * s));
+            AddHit("open", new RectangleF(r.X + pad * 0.5f, r.Y + 8f * s, r.Width - pad, 93f * s));
 
-            // 三行歌词：上一句（淡） / 当前句（高亮加粗） / 下一句（淡），整行铺满卡片宽度并居中
-            float lyricX = r.X + pad;
-            float lyricW = r.Width - pad * 2f;
+            // 顶部分隔细线，将歌曲信息与歌词区分开
+            DrawHairline(g, r.X + pad, r.Right - pad, r.Y + 101f * s, 28, s);
+
+            // ── 三行歌词：上一句（淡）/ 当前句（加粗逐字高亮）/ 下一句（淡）──
+            float lyrX = r.X + pad + 2f * s;
+            float lyrW = r.Width - (pad + 2f * s) * 2f;
             if (has)
             {
                 string curLine = _lyricLines[1];
-                DrawTrim(g, _lyricLines[0], _fLyric, Color.FromArgb(118, 214, 226, 244),
-                    new RectangleF(lyricX, r.Y + 99f * s, lyricW, 20f * s), StringAlignment.Center);
+                DrawGdiText(g, _lyricLines[0], _gdiLyric, Color.FromArgb(140, 206, 220, 243),
+                    new RectangleF(lyrX, r.Y + 106f * s, lyrW, 20f * s), StringAlignment.Center, s, 48, true);
                 bool stateLine = curLine.StartsWith("暂无") || curLine.StartsWith("正在匹配") || curLine.StartsWith("未找到") || curLine.StartsWith("♪");
+                RectangleF curRect = new RectangleF(lyrX, r.Y + 126f * s, lyrW, 34f * s);
                 if (stateLine)
                 {
-                    DrawTrim(g, curLine, _fLyric, Color.FromArgb(184, 214, 226, 244),
-                        new RectangleF(lyricX, r.Y + 120f * s, lyricW, 29f * s), StringAlignment.Center);
+                    DrawGdiText(g, curLine, _gdiLyricCur, Color.FromArgb(208, 220, 234, 248), curRect, StringAlignment.Center, s, 70, true);
+                }
+                else if (_lyricProgressNow >= 0f)
+                {
+                    DrawGdiLyricFill(g, curLine, _gdiLyricCur, curRect, _lyricProgressNow, s);
                 }
                 else
                 {
-                    RectangleF curRect = new RectangleF(lyricX, r.Y + 120f * s, lyricW, 29f * s);
-                    if (_lyricProgressNow >= 0f)
-                        DrawLyricFill(g, curLine, _fLyricCur, curRect, _lyricProgressNow, s);
-                    else
-                        DrawTrim(g, curLine, _fLyricCur, Color.FromArgb(255, 250, 250, 252), curRect, StringAlignment.Center);
+                    DrawGdiText(g, curLine, _gdiLyricCur, Color.FromArgb(255, 252, 253, 255), curRect, StringAlignment.Center, s, 120, true);
                 }
-                DrawTrim(g, _lyricLines[2], _fLyric, Color.FromArgb(150, 214, 226, 244),
-                    new RectangleF(lyricX, r.Y + 151f * s, lyricW, 20f * s), StringAlignment.Center);
+                DrawGdiText(g, _lyricLines[2], _gdiLyric, Color.FromArgb(156, 206, 220, 243),
+                    new RectangleF(lyrX, r.Y + 162f * s, lyrW, 20f * s), StringAlignment.Center, s, 52, true);
             }
 
-            // 进度条行：已播时间 + 进度条 + 剩余时间（整体下移，给三行歌词留出完整区域）
+            // ── 进度条行：已播时间 + 进度条 + 剩余时间 ──
             long dur = has ? Math.Max(0, sn.DurationMs) : 0;
             long nowMs = _seekDrag && _seekPreviewMs >= 0 ? _seekPreviewMs : _positionMs;
             if (nowMs < 0) nowMs = 0;
             if (dur > 0 && nowMs > dur) nowMs = dur;
-            float progY = r.Y + 200f * s;
+            float progY = r.Y + 198f * s;
             float timeW = 44f * s;
             float timeHR = 18f * s;
-            DrawTrim(g, FormatTime(nowMs), _fTime, Color.FromArgb(212, 224, 232, 246),
-                new RectangleF(r.X + pad, progY - timeHR / 2f, timeW, timeHR), StringAlignment.Near);
-            DrawTrim(g, "-" + FormatTime(Math.Max(0, dur - nowMs)), _fTime, Color.FromArgb(212, 224, 232, 246),
-                new RectangleF(r.Right - pad - timeW, progY - timeHR / 2f, timeW, timeHR), StringAlignment.Far);
+            DrawGdiText(g, FormatTime(nowMs), _gdiTime, Color.FromArgb(232, 234, 240, 252),
+                new RectangleF(r.X + pad, progY - timeHR / 2f, timeW, timeHR), StringAlignment.Near, s, 80, false);
+            DrawGdiText(g, "-" + FormatTime(Math.Max(0, dur - nowMs)), _gdiTime, Color.FromArgb(178, 224, 234, 250),
+                new RectangleF(r.Right - pad - timeW, progY - timeHR / 2f, timeW, timeHR), StringAlignment.Far, s, 70, false);
 
-            // 两侧时间宽度一致、间距一致，进度条与播放暂停键严格共用同一条中轴线
-            float barX = r.X + pad + timeW + 10f * s;
-            float barR = r.Right - pad - timeW - 10f * s;
+            float barX = r.X + pad + timeW + 12f * s;
+            float barR = r.Right - pad - timeW - 12f * s;
             float barW = Math.Max(40f * s, barR - barX);
-            float barH = 5.5f * s;
+            float progHover = _seekDrag ? 1f : AnimVal(_hoverAnim, "progress");
+            float barH = (4.2f + 1.8f * progHover) * s;
             RectangleF bar = new RectangleF(barX, progY - barH / 2f, barW, barH);
             float prog = dur > 0 ? (float)Math.Max(0.0, Math.Min(1.0, (double)nowMs / dur)) : 0f;
-            float progHover = _seekDrag ? 1f : AnimVal(_hoverAnim, "progress");
-            DrawProgress(g, bar, prog, s, progHover);
-            _seekRect = new RectangleF(bar.X, bar.Y - 12f * s, bar.Width, 24f * s);
+            DrawProgress(g, bar, prog, s, progHover, dur > 0);
+            _seekRect = new RectangleF(bar.X - 4f * s, progY - 14f * s, bar.Width + 8f * s, 28f * s);
             AddHit("progress", _seekRect);
 
-            // 底部控件：收藏 / 上一首 / 播放暂停 / 下一首 / 输出（整体下移，收紧底部留白控制总高度）
-            float ctrlY = r.Y + 262f * s;
+            // ── 底部控件：收藏 / 上一首 / 播放暂停（白瓷主按钮）/ 下一首 / 音量输出 ──
+            float ctrlY = r.Y + 256f * s;
             float cx = r.X + r.Width / 2f;
-            RectangleF starR = new RectangleF(r.X + pad + 4f * s, ctrlY - 22f * s, 44f * s, 44f * s);
-            RectangleF prevR = new RectangleF(cx - 88f * s - 25f * s, ctrlY - 25f * s, 50f * s, 50f * s);
-            RectangleF playR = new RectangleF(cx - 32f * s, ctrlY - 32f * s, 64f * s, 64f * s);
-            RectangleF nextR = new RectangleF(cx + 88f * s - 25f * s, ctrlY - 25f * s, 50f * s, 50f * s);
-            RectangleF outR = new RectangleF(r.Right - pad - 4f * s - 44f * s, ctrlY - 22f * s, 44f * s, 44f * s);
+            RectangleF starR = new RectangleF(r.X + pad, ctrlY - 21f * s, 42f * s, 42f * s);
+            RectangleF prevR = new RectangleF(cx - 84f * s - 21f * s, ctrlY - 21f * s, 42f * s, 42f * s);
+            RectangleF playR = new RectangleF(cx - 29f * s, ctrlY - 29f * s, 58f * s, 58f * s);
+            RectangleF nextR = new RectangleF(cx + 84f * s - 21f * s, ctrlY - 21f * s, 42f * s, 42f * s);
+            RectangleF outR = new RectangleF(r.Right - pad - 42f * s, ctrlY - 21f * s, 42f * s, 42f * s);
 
             bool ctrlEnabled = has;
-            DrawCircleButton(g, starR, "star", false, s);
+            DrawGlassButtonBase(g, starR, "star", true, s);
             DrawStar(g, starR, _fav, s);
 
-            if (ctrlEnabled)
-            {
-                DrawCircleButton(g, prevR, "prev", false, s);
-                DrawSkipIcon(g, prevR, -1, s);
-            }
-            else DrawSkipIcon(g, prevR, -1, s, 92);
+            DrawGlassButtonBase(g, prevR, "prev", ctrlEnabled, s);
+            DrawGlassButtonBase(g, nextR, "next", ctrlEnabled, s);
+            DrawSkipIcon(g, prevR, -1, s, ctrlEnabled ? 236 : 88);
+            DrawSkipIcon(g, nextR, 1, s, ctrlEnabled ? 236 : 88);
 
-            float playHover = AnimVal(_hoverAnim, "play");
-            float playPress = AnimVal(_pressAnim, "play");
-            int playHalo = (int)Math.Round(28f * playHover + 22f * playPress);
-            if (playHalo > 1)
-            {
-                float inset = 2.5f * s - 2f * s * playHover + 1.5f * s * playPress;
-                RectangleF pr = new RectangleF(playR.X + inset, playR.Y + inset, playR.Width - inset * 2f, playR.Height - inset * 2f);
-                using (SolidBrush hb = new SolidBrush(Color.FromArgb(playHalo, 255, 255, 255)))
-                    g.FillEllipse(hb, pr);
-            }
-            DrawPlayPauseGlyph(g, playR, playing, ctrlEnabled ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(92, 255, 255, 255), s);
+            DrawPlayButton(g, playR, playing, ctrlEnabled, s);
 
-            if (ctrlEnabled)
-            {
-                DrawCircleButton(g, nextR, "next", false, s);
-                DrawSkipIcon(g, nextR, 1, s);
-            }
-            else DrawSkipIcon(g, nextR, 1, s, 92);
-
-            DrawCircleButton(g, outR, "output", false, s);
+            DrawGlassButtonBase(g, outR, "output", true, s);
             DrawOutputIcon(g, outR, s);
 
             AddHit("star", starR);
@@ -753,7 +1129,78 @@ namespace PeripheralBattery
             DrawToast(g, r, s);
         }
 
-        private void DrawGlass(Graphics g, RectangleF r, float radius, float op, float s)
+        private void DrawGlass(Graphics g, RectangleF r, float radius, float op, float s, int W, int H)
+        {
+            string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5}",
+                _accent.ToArgb(), _cfg != null ? _cfg.PopupOpacity : -1, W, H, s, _backdropSeq);
+            if (_glass == null || _glass.Width != W || _glass.Height != H || _glassKey != key)
+            {
+                ClearGlassCache();
+                if (op > 0.001f)
+                {
+                    Bitmap bmp = new Bitmap(W, H, PixelFormat.Format32bppPArgb);
+                    bool ok = false;
+                    try
+                    {
+                        using (Graphics bg = Graphics.FromImage(bmp))
+                        {
+                            SetupGraphics(bg);
+                            DrawGlassBody(bg, r, radius, op, s, W, H);
+                        }
+                        DitherGlass(bmp);
+                        ok = true;
+                    }
+                    catch { ok = false; }
+                    if (ok) { _glass = bmp; _glassKey = key; }
+                    else { try { bmp.Dispose(); } catch { } }
+                }
+                else
+                {
+                    _glassKey = key;
+                }
+            }
+            if (_glass != null) g.DrawImageUnscaled(_glass, 0, 0);
+        }
+
+        /// <summary>对烘焙好的毛玻璃位图做 ±1 级有序抖动，打散 8bit 渐变产生的等高线/条带。</summary>
+        private static void DitherGlass(Bitmap bmp)
+        {
+            if (bmp == null) return;
+            Rectangle rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            BitmapData bd = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+            try
+            {
+                int stride = bd.Stride;
+                byte[] buf = new byte[stride * bd.Height];
+                Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
+                for (int y = 0; y < bd.Height; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < bd.Width; x++)
+                    {
+                        int i = row + x * 4;
+                        int a = buf[i + 3];
+                        if (a < 48) continue;
+                        int d;
+                        unchecked
+                        {
+                            uint h = (uint)(x * 374761393 + y * 668265263);
+                            h = (h ^ (h >> 13)) * 1274126177u;
+                            h ^= h >> 16;
+                            d = ((h & 1u) == 0u) ? 1 : -1;
+                        }
+                        int b = buf[i] + d; if (b < 0) b = 0; else if (b > a) b = a;
+                        int gg = buf[i + 1] + d; if (gg < 0) gg = 0; else if (gg > a) gg = a;
+                        int rr = buf[i + 2] + d; if (rr < 0) rr = 0; else if (rr > a) rr = a;
+                        buf[i] = (byte)b; buf[i + 1] = (byte)gg; buf[i + 2] = (byte)rr;
+                    }
+                }
+                Marshal.Copy(buf, 0, bd.Scan0, buf.Length);
+            }
+            finally { bmp.UnlockBits(bd); }
+        }
+
+        private void DrawGlassBody(Graphics g, RectangleF r, float radius, float op, float s, int W, int H)
         {
             // 柔和投影（只随窗口外扩一圈，不产生硬边）
             if (op > 0.001f)
@@ -763,7 +1210,7 @@ namespace PeripheralBattery
                     float inset = i * 2.2f * s;
                     RectangleF sr = new RectangleF(r.X - inset + 0.5f * s, r.Y - inset + 4f * s, r.Width + inset * 2f, r.Height + inset * 2f);
                     using (GraphicsPath sp = GlassUi.Round(sr, radius + inset))
-                    using (SolidBrush sb = new SolidBrush(Color.FromArgb((int)Math.Round((i == 1 ? 34 : (i == 2 ? 22 : 12)) * op), 0, 0, 0)))
+                    using (SolidBrush sb = new SolidBrush(Color.FromArgb((int)Math.Round((i == 1 ? 40 : (i == 2 ? 26 : 14)) * op), 0, 0, 0)))
                         g.FillPath(sb, sp);
                 }
             }
@@ -771,123 +1218,129 @@ namespace PeripheralBattery
 
             Color ac = _accent;
             Color warm = Color.FromArgb(255, 146, 96);
-            Color topC = Color.FromArgb(ScaleA(252, op), 26, 29, 39);
-            Color midC = Color.FromArgb(ScaleA(246, op), 13, 15, 24);
-            Color botC = Tint(Color.FromArgb(ScaleA(240, op), 6, 8, 14), ac, 0.07f);
+            int baseA = ScaleA(255, op);
+            Color topC = Color.FromArgb(baseA, 20, 24, 36);
+            Color midC = Color.FromArgb(baseA, 12, 15, 25);
+            Color botC = Tint(Color.FromArgb(baseA, 8, 10, 18), ac, 0.10f);
+
             using (GraphicsPath path = GlassUi.Round(r, radius))
-            using (LinearGradientBrush b = new LinearGradientBrush(new PointF(r.Left, r.Top), new PointF(r.Left, r.Bottom), topC, botC))
             {
-                ColorBlend cb = new ColorBlend(3);
-                cb.Colors = new Color[] { topC, midC, botC };
-                cb.Positions = new float[] { 0f, 0.44f, 1f };
-                b.InterpolationColors = cb;
-                g.FillPath(b, path);
-            }
-            GraphicsState st = g.Save();
-            try
-            {
-                using (GraphicsPath cp = GlassUi.Round(r, radius)) g.SetClip(cp, CombineMode.Intersect);
-
-                // 蜜桃橙/主题色舞台柔光：顶部左侧偏主题色，右上偏暖色，底部少量反光
-                RectangleF aurL = new RectangleF(r.X - r.Width * 0.12f, r.Y - r.Height * 0.32f, r.Width * 0.62f, r.Height * 0.72f);
-                using (LinearGradientBrush lb = new LinearGradientBrush(aurL, Color.FromArgb(ScaleA(46, op), ac.R, ac.G, ac.B), Color.FromArgb(0, ac.R, ac.G, ac.B), 32f))
-                    g.FillEllipse(lb, aurL);
-                RectangleF aurR = new RectangleF(r.X + r.Width * 0.50f, r.Y - r.Height * 0.34f, r.Width * 0.64f, r.Height * 0.78f);
-                using (LinearGradientBrush rb = new LinearGradientBrush(aurR, Color.FromArgb(ScaleA(36, op), warm.R, warm.G, warm.B), Color.FromArgb(0, warm.R, warm.G, warm.B), 140f))
-                    g.FillEllipse(rb, aurR);
-
-                // 左上到右下的玻璃镜面
-                using (LinearGradientBrush diag = new LinearGradientBrush(new PointF(r.Left, r.Top), new PointF(r.Right, r.Bottom), Color.FromArgb(255, 255, 255, 255), Color.FromArgb(255, 255, 255, 255)))
+                GraphicsState st = g.Save();
+                try
                 {
-                    ColorBlend dcb = new ColorBlend(4);
-                    dcb.Colors = new Color[]
+                    g.SetClip(path, CombineMode.Intersect);
+                    bool useBackdrop = _backdrop != null && _backdrop.Width == W && _backdrop.Height == H;
+                    if (useBackdrop)
                     {
-                        Color.FromArgb(ScaleA(48, op), 230, 240, 255),
-                        Color.FromArgb(ScaleA(12, op), 230, 240, 255),
-                        Color.FromArgb(0, 230, 240, 255),
-                        Color.FromArgb(0, 230, 240, 255)
-                    };
-                    dcb.Positions = new float[] { 0f, 0.16f, 0.40f, 1f };
-                    diag.InterpolationColors = dcb;
-                    g.FillRectangle(diag, r);
-                }
-                // 左上液态高光团
-                RectangleF blob = new RectangleF(r.X - r.Width * 0.10f, r.Y - r.Height * 0.62f, r.Width * 0.86f, r.Height * 0.98f);
-                using (LinearGradientBrush bg = new LinearGradientBrush(new PointF(blob.Left, blob.Top), new PointF(blob.Right, blob.Bottom), Color.FromArgb(255, 255, 255, 255), Color.FromArgb(255, 255, 255, 255)))
-                {
-                    ColorBlend bcb = new ColorBlend(3);
-                    bcb.Colors = new Color[]
+                        g.DrawImage(_backdrop, 0, 0);
+                        // 轻压暗模糊底，避免浅色网页透过毛玻璃后发白发灰、削弱文字对比
+                        using (SolidBrush dim = new SolidBrush(Color.FromArgb(72, 6, 9, 18)))
+                            g.FillRectangle(dim, r);
+                    }
+                    using (LinearGradientBrush b = new LinearGradientBrush(new PointF(r.Left, r.Top), new PointF(r.Left, r.Bottom), topC, botC))
                     {
-                        Color.FromArgb(ScaleA(20, op), 255, 255, 255),
-                        Color.FromArgb(ScaleA(6, op), 255, 255, 255),
-                        Color.FromArgb(0, 255, 255, 255)
-                    };
-                    bcb.Positions = new float[] { 0f, 0.5f, 1f };
-                    bg.InterpolationColors = bcb;
-                    g.FillEllipse(bg, blob);
+                        ColorBlend cb = new ColorBlend(3);
+                        cb.Colors = new Color[] { topC, midC, botC };
+                        cb.Positions = new float[] { 0f, 0.46f, 1f };
+                        b.InterpolationColors = cb;
+                        g.FillPath(b, path);
+                    }
+                    // 主题色/暖色气氛柔光（低浓度径向渐变，边缘自然消失，避免脏雾和椭圆硬边）
+                    FillRadialGlow(g,
+                        new RectangleF(r.X + r.Width * 0.16f - r.Width * 0.56f, r.Y + r.Height * 0.12f - r.Height * 0.70f, r.Width * 1.12f, r.Height * 1.40f),
+                        Color.FromArgb(ScaleA(44, op), ac.R, ac.G, ac.B), Color.FromArgb(0, ac.R, ac.G, ac.B));
+                    FillRadialGlow(g,
+                        new RectangleF(r.Right - r.Width * 0.12f - r.Width * 0.44f, r.Y + r.Height * 0.06f - r.Height * 0.58f, r.Width * 0.88f, r.Height * 1.16f),
+                        Color.FromArgb(ScaleA(24, op), warm.R, warm.G, warm.B), Color.FromArgb(0, warm.R, warm.G, warm.B));
+                    // 左上液态高光团
+                    FillRadialGlow(g,
+                        new RectangleF(r.X + r.Width * 0.24f - r.Width * 0.46f, r.Y + r.Height * 0.08f - r.Height * 0.42f, r.Width * 0.92f, r.Height * 0.84f),
+                        Color.FromArgb(ScaleA(16, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255));
+                    // 底部中央主题色氛围光（托住播放控件区域）
+                    FillRadialGlow(g,
+                        new RectangleF(r.X + r.Width * 0.50f - r.Width * 0.42f, r.Y + r.Height * 0.84f - r.Height * 0.34f, r.Width * 0.84f, r.Height * 0.68f),
+                        Color.FromArgb(ScaleA(26, op), ac.R, ac.G, ac.B), Color.FromArgb(0, ac.R, ac.G, ac.B));
+                    // 顶部高光带
+                    RectangleF sheen = new RectangleF(r.X, r.Y, r.Width, r.Height * 0.22f);
+                    using (LinearGradientBrush sb = new LinearGradientBrush(new PointF(r.X, r.Y), new PointF(r.X, r.Y + r.Height * 0.22f), Color.FromArgb(ScaleA(12, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
+                        g.FillRectangle(sb, sheen);
+                    // 底部主题反光
+                    Color bounce = Tint(ac, warm, 0.35f);
+                    RectangleF bot = new RectangleF(r.X, r.Bottom - r.Height * 0.42f, r.Width, r.Height * 0.42f);
+                    using (LinearGradientBrush bb = new LinearGradientBrush(new PointF(r.X, bot.Y), new PointF(r.X, r.Bottom), Color.FromArgb(0, bounce.R, bounce.G, bounce.B), Color.FromArgb(ScaleA(26, op), bounce.R, bounce.G, bounce.B)))
+                        g.FillRectangle(bb, bot);
+                    // 底部轻微压暗，让底部控件更稳
+                    RectangleF vg = new RectangleF(r.X, r.Bottom - r.Height * 0.30f, r.Width, r.Height * 0.30f);
+                    using (LinearGradientBrush vb = new LinearGradientBrush(new PointF(r.X, vg.Y), new PointF(r.X, r.Bottom), Color.FromArgb(0, 0, 0, 0), Color.FromArgb(ScaleA(52, op), 0, 0, 0)))
+                        g.FillRectangle(vb, vg);
                 }
-                // 顶部高光带 + 底部暖/主题反光
-                RectangleF sheen = new RectangleF(r.X, r.Y, r.Width, r.Height * 0.22f);
-                using (LinearGradientBrush sb = new LinearGradientBrush(new PointF(r.X, r.Y), new PointF(r.X, r.Y + r.Height * 0.22f), Color.FromArgb(ScaleA(24, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
-                    g.FillRectangle(sb, sheen);
-                Color bounce = Tint(ac, warm, 0.35f);
-                RectangleF bot = new RectangleF(r.X, r.Bottom - r.Height * 0.42f, r.Width, r.Height * 0.42f);
-                using (LinearGradientBrush bb = new LinearGradientBrush(new PointF(r.X, bot.Y), new PointF(r.X, r.Bottom), Color.FromArgb(0, bounce.R, bounce.G, bounce.B), Color.FromArgb(ScaleA(42, op), bounce.R, bounce.G, bounce.B)))
-                    g.FillRectangle(bb, bot);
+                finally { g.Restore(st); }
             }
-            finally { g.Restore(st); }
 
             // 外描边 + 内高光边，形成暗色液态玻璃的轮廓与厚度
             using (GraphicsPath rim = GlassUi.Round(r, radius))
-            using (Pen p = new Pen(Color.FromArgb(ScaleA(142, op), 0, 0, 0), 1f)) g.DrawPath(p, rim);
-            float rimInset = 1.15f * s;
+            using (Pen p = new Pen(Color.FromArgb(ScaleA(140, op), 0, 0, 0), 1f)) g.DrawPath(p, rim);
+            float rimInset = 1.1f * s;
             using (GraphicsPath ip = GlassUi.Round(new RectangleF(r.X + rimInset, r.Y + rimInset, r.Width - rimInset * 2f, r.Height - rimInset * 2f), Math.Max(2f, radius - rimInset)))
             using (LinearGradientBrush rimB = new LinearGradientBrush(new PointF(r.X, r.Top), new PointF(r.X, r.Bottom), Color.FromArgb(255, 255, 255, 255), Color.FromArgb(255, 255, 255, 255)))
             {
                 ColorBlend rb = new ColorBlend(3);
                 rb.Colors = new Color[]
                 {
-                    Color.FromArgb(ScaleA(186, op), 255, 255, 255),
-                    Color.FromArgb(ScaleA(26, op), 255, 255, 255),
-                    Color.FromArgb(ScaleA(96, op), 255, 255, 255)
+                    Color.FromArgb(ScaleA(168, op), 255, 255, 255),
+                    Color.FromArgb(ScaleA(20, op), 255, 255, 255),
+                    Color.FromArgb(ScaleA(72, op), 255, 255, 255)
                 };
                 rb.Positions = new float[] { 0f, 0.46f, 1f };
                 rimB.InterpolationColors = rb;
-                using (Pen p = new Pen(rimB, 1.25f)) g.DrawPath(p, ip);
+                using (Pen p = new Pen(rimB, 1.2f)) g.DrawPath(p, ip);
             }
             float lx1 = r.X + Math.Min(radius * 0.96f, r.Width * 0.22f);
             float lx2 = r.Right - Math.Min(radius * 0.96f, r.Width * 0.22f);
             using (LinearGradientBrush hpB = new LinearGradientBrush(new RectangleF(r.X, r.Y, Math.Max(1f, r.Width), 3f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
             {
                 ColorBlend hb = new ColorBlend(3);
-                hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleA(174, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                hb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(ScaleA(150, op), 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
                 hb.Positions = new float[] { 0f, 0.5f, 1f };
                 hpB.InterpolationColors = hb;
                 using (Pen hp = new Pen(hpB, 1.4f))
                 {
                     hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
-                    g.DrawLine(hp, lx1, r.Y + 1.5f * s, lx2, r.Y + 1.5f * s);
+                    g.DrawLine(hp, lx1, r.Y + 1.4f * s, lx2, r.Y + 1.4f * s);
                 }
             }
-            using (Pen bp = new Pen(Color.FromArgb(ScaleA(74, op), Tint(ac, warm, 0.5f)), 1.2f))
+            using (Pen bp = new Pen(Color.FromArgb(ScaleA(54, op), Tint(ac, warm, 0.5f)), 1.1f))
             {
                 bp.StartCap = LineCap.Round; bp.EndCap = LineCap.Round;
-                g.DrawLine(bp, lx1, r.Bottom - 1.6f * s, lx2, r.Bottom - 1.6f * s);
+                g.DrawLine(bp, lx1, r.Bottom - 1.5f * s, lx2, r.Bottom - 1.5f * s);
             }
         }
 
-        private static int ScaleA(int a, float f)
+        private void DrawHairline(Graphics g, float x1, float x2, float y, int alpha, float s)
         {
-            int v = (int)Math.Round(a * f);
-            if (v < 0) return 0;
-            if (v > 255) return 255;
-            return v;
+            if (x2 <= x1 + 2f || alpha <= 0) return;
+            using (LinearGradientBrush lb = new LinearGradientBrush(new RectangleF(x1, y - 1f, x2 - x1, 2.5f), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0f))
+            {
+                ColorBlend cb = new ColorBlend(3);
+                cb.Colors = new Color[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(alpha, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                cb.Positions = new float[] { 0f, 0.5f, 1f };
+                lb.InterpolationColors = cb;
+                using (Pen p = new Pen(lb, 1f * s))
+                    g.DrawLine(p, x1, y, x2, y);
+            }
         }
 
         private void DrawCoverArt(Graphics g, RectangleF r, float radius, bool hasCover, float s)
         {
-            using (GraphicsPath sp = GlassUi.Round(new RectangleF(r.X + 0.5f, r.Y + 2f * s, r.Width, r.Height), radius))
-            using (SolidBrush sh = new SolidBrush(Color.FromArgb(70, 0, 0, 0)))
+            // 封面背后主题色柔光（径向渐隐，不留椭圆硬边）
+            if (hasCover)
+            {
+                FillRadialGlow(g,
+                    new RectangleF(r.X - 18f * s, r.Y - 14f * s, r.Width + 36f * s, r.Height + 40f * s),
+                    Color.FromArgb(74, _accent.R, _accent.G, _accent.B), Color.FromArgb(0, _accent.R, _accent.G, _accent.B));
+            }
+            using (GraphicsPath sp = GlassUi.Round(new RectangleF(r.X + 0.5f, r.Y + 2.5f * s, r.Width, r.Height), radius))
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(78, 0, 0, 0)))
                 g.FillPath(sh, sp);
             using (GraphicsPath path = GlassUi.Round(r, radius))
             {
@@ -911,6 +1364,15 @@ namespace PeripheralBattery
                             src = new RectangleF(0, (_cover.Height - sh) / 2f, _cover.Width, sh);
                         }
                         g.DrawImage(_cover, r, src, GraphicsUnit.Pixel);
+                        // 底部微暗渐变（渐变跨度覆盖整个封面高度，避免 GDI+ 在渐变范围外平铺造成横向断层）
+                        using (LinearGradientBrush dk = new LinearGradientBrush(new PointF(r.X, r.Top), new PointF(r.X, r.Bottom), Color.FromArgb(0, 0, 0, 0), Color.FromArgb(42, 0, 0, 0)))
+                        {
+                            ColorBlend dcb = new ColorBlend(3);
+                            dcb.Colors = new Color[] { Color.FromArgb(0, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), Color.FromArgb(42, 0, 0, 0) };
+                            dcb.Positions = new float[] { 0f, 0.55f, 1f };
+                            dk.InterpolationColors = dcb;
+                            g.FillRectangle(dk, r);
+                        }
                     }
                     else
                     {
@@ -919,15 +1381,29 @@ namespace PeripheralBattery
                             g.FillPath(b, path);
                         DrawNoteGlyph(g, new RectangleF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.20f, r.Width * 0.56f, r.Height * 0.60f), Color.FromArgb(232, 255, 255, 255));
                     }
-                    // 顶部细微高光
-                    using (LinearGradientBrush hl = new LinearGradientBrush(new PointF(r.X, r.Y), new PointF(r.X, r.Y + r.Height * 0.5f), Color.FromArgb(34, 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
+                    // 顶部细微高光（同样让渐变跨越整个封面高度，后半段保持全透明）
+                    using (LinearGradientBrush hl = new LinearGradientBrush(new PointF(r.X, r.Top), new PointF(r.X, r.Bottom), Color.FromArgb(30, 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
+                    {
+                        ColorBlend hcb = new ColorBlend(3);
+                        hcb.Colors = new Color[] { Color.FromArgb(30, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) };
+                        hcb.Positions = new float[] { 0f, 0.5f, 1f };
+                        hl.InterpolationColors = hcb;
                         g.FillRectangle(hl, r);
+                    }
                 }
                 finally { g.Restore(st); }
             }
-            using (GraphicsPath path = GlassUi.Round(r, radius))
+            using (GraphicsPath edge = GlassUi.Round(r, radius))
+            using (Pen ep = new Pen(Color.FromArgb(86, 0, 0, 0), 1f)) g.DrawPath(ep, edge);
+            float inset = 0.9f * s;
+            using (GraphicsPath ip = GlassUi.Round(new RectangleF(r.X + inset, r.Y + inset, r.Width - inset * 2f, r.Height - inset * 2f), Math.Max(2f, radius - inset)))
+            using (LinearGradientBrush ib = new LinearGradientBrush(new PointF(r.X, r.Y), new PointF(r.X, r.Bottom), Color.FromArgb(255, 255, 255, 255), Color.FromArgb(255, 255, 255, 255)))
             {
-                using (Pen p = new Pen(Color.FromArgb(84, 255, 255, 255), 1.1f)) g.DrawPath(p, path);
+                ColorBlend cb = new ColorBlend(3);
+                cb.Colors = new Color[] { Color.FromArgb(150, 255, 255, 255), Color.FromArgb(34, 255, 255, 255), Color.FromArgb(64, 255, 255, 255) };
+                cb.Positions = new float[] { 0f, 0.5f, 1f };
+                ib.InterpolationColors = cb;
+                using (Pen p = new Pen(ib, 1.1f * s)) g.DrawPath(p, ip);
             }
         }
 
@@ -946,71 +1422,129 @@ namespace PeripheralBattery
             }
         }
 
-        private void DrawWaveform(Graphics g, RectangleF r, bool playing, float s)
+        private void DrawWaveform(Graphics g, RectangleF r, bool playing, bool hasSession, float s)
         {
-            float[] baseH = { 6f, 13f, 19f, 10f, 16f };
-            float barW = 2.8f * s;
-            float gap = 3.1f * s;
+            float[] baseH = { 5f, 10f, 17f, 8f, 13f };
+            float barW = 3f * s;
+            float gap = 3.6f * s;
             float total = baseH.Length * barW + (baseH.Length - 1) * gap;
             float x0 = r.X + (r.Width - total) / 2f;
             float cy = r.Y + r.Height / 2f;
-            double phase = Environment.TickCount / 1000.0 * 4.2;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(222, 250, 250, 252)))
+            double t = Environment.TickCount / 1000.0;
+            int alphaTop = !hasSession ? 84 : (playing ? 242 : 152);
+            int alphaBot = !hasSession ? 54 : (playing ? 214 : 108);
+            Color topC = Color.FromArgb(alphaTop, 255, 255, 255);
+            Color botC = A(Tint(_accent, Color.White, 0.58f), alphaBot);
+            using (LinearGradientBrush lb = new LinearGradientBrush(new PointF(0, r.Top), new PointF(0, r.Bottom), topC, botC))
             {
                 for (int i = 0; i < baseH.Length; i++)
                 {
                     float h = baseH[i] * s;
-                    if (playing) h += (float)Math.Sin(phase + i * 1.37) * 2.6f * s;
+                    if (playing)
+                    {
+                        double ph = t * 5.4 + i * 1.31;
+                        h += (float)(Math.Sin(ph) * 2.0 + Math.Sin(ph * 1.73 + 0.9) * 1.15) * s;
+                    }
+                    else if (hasSession) h *= 0.66f;
+                    else h *= 0.72f;
                     if (h < 3f * s) h = 3f * s;
                     if (h > r.Height) h = r.Height;
                     using (GraphicsPath bp = GlassUi.Round(new RectangleF(x0 + i * (barW + gap), cy - h / 2f, barW, h), barW / 2f))
-                        g.FillPath(b, bp);
+                        g.FillPath(lb, bp);
                 }
             }
         }
 
-        private void DrawProgress(Graphics g, RectangleF bar, float prog, float s, float hoverAmt)
+        private void DrawProgress(Graphics g, RectangleF bar, float prog, float s, float hoverAmt, bool showThumb)
         {
             float rad = bar.Height / 2f;
             using (GraphicsPath bgp = GlassUi.Round(bar, rad))
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(38, 255, 255, 255)))
                 g.FillPath(bg, bgp);
-            if (prog > 0.001f)
+            Color c2 = Tint(_accent, Color.White, 0.55f);
+            if (prog > 0.0005f)
             {
                 float fw = Math.Max(bar.Height, bar.Width * prog);
-                RectangleF fill = new RectangleF(bar.X, bar.Y, Math.Min(bar.Width, fw), bar.Height);
-                Color c1 = Color.FromArgb(255, 255, 255, 255);
-                Color c2 = Tint(_accent, Color.White, 0.42f);
-                using (GraphicsPath fp = GlassUi.Round(fill, rad))
-                using (LinearGradientBrush fb = new LinearGradientBrush(new PointF(bar.X, bar.Y), new PointF(bar.Right, bar.Y), c1, c2))
-                    g.FillPath(fb, fp);
-                if (hoverAmt > 0.015f)
+                fw = Math.Min(bar.Width, fw);
+                if (hoverAmt > 0.02f)
                 {
-                    float tx = bar.X + bar.Width * prog;
-                    float tr = 5.2f * s * (0.6f + 0.4f * Math.Min(1f, hoverAmt));
-                    using (SolidBrush tb = new SolidBrush(Color.FromArgb((int)Math.Round(255 * Math.Min(1f, hoverAmt)), 255, 255, 255)))
-                        g.FillEllipse(tb, tx - tr, bar.Y + bar.Height / 2f - tr, tr * 2f, tr * 2f);
-                    using (Pen tp = new Pen(Color.FromArgb((int)Math.Round(70 * Math.Min(1f, hoverAmt)), _accent.R, _accent.G, _accent.B), 2f))
-                        g.DrawEllipse(tp, tx - tr - 2f * s, bar.Y + bar.Height / 2f - tr - 2f * s, (tr + 2f * s) * 2f, (tr + 2f * s) * 2f);
+                    RectangleF gl = new RectangleF(bar.X, bar.Y - 1.6f * s, fw, bar.Height + 3.2f * s);
+                    using (GraphicsPath gp = GlassUi.Round(gl, gl.Height / 2f))
+                    using (SolidBrush gb = new SolidBrush(Color.FromArgb((int)Math.Round(34 * hoverAmt), c2.R, c2.G, c2.B)))
+                        g.FillPath(gb, gp);
                 }
+                RectangleF fill = new RectangleF(bar.X, bar.Y, fw, bar.Height);
+                Color c1 = Color.FromArgb(255, 255, 255, 255);
+                using (GraphicsPath fp = GlassUi.Round(fill, rad))
+                using (LinearGradientBrush fb = new LinearGradientBrush(new PointF(bar.X, 0), new PointF(bar.Right, 0), c1, c2))
+                    g.FillPath(fb, fp);
+            }
+            if (showThumb)
+            {
+                float tx = bar.X + bar.Width * Math.Max(0f, Math.Min(1f, prog));
+                if (tx < bar.X + 1f) tx = bar.X + 1f;
+                if (tx > bar.Right - 1f) tx = bar.Right - 1f;
+                float tr = (3.8f + 1.7f * hoverAmt) * s;
+                float tcy = bar.Y + bar.Height / 2f;
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(76, 0, 0, 0)))
+                    g.FillEllipse(sh, tx - tr, tcy - tr + 1.2f * s, tr * 2f, tr * 2f);
+                if (hoverAmt > 0.02f)
+                {
+                    float hr = tr + 2.8f * s;
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb((int)Math.Round(64 * hoverAmt), 255, 255, 255)))
+                        g.FillEllipse(hb, tx - hr, tcy - hr, hr * 2f, hr * 2f);
+                }
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+                    g.FillEllipse(tb, tx - tr, tcy - tr, tr * 2f, tr * 2f);
             }
         }
 
-        private void DrawCircleButton(Graphics g, RectangleF r, string key, bool disabled, float s)
+        private void DrawGlassButtonBase(Graphics g, RectangleF r, string key, bool enabled, float s)
         {
-            float hover = AnimVal(_hoverAnim, key);
-            float pressed = AnimVal(_pressAnim, key);
-            if (hover > 0.015f || pressed > 0.015f)
+            float hover = enabled ? AnimVal(_hoverAnim, key) : 0f;
+            float press = enabled ? AnimVal(_pressAnim, key) : 0f;
+            float k = 1f + 0.03f * hover - 0.045f * press;
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+            float rad = r.Width / 2f * k;
+            RectangleF br = new RectangleF(cx - rad, cy - rad, rad * 2f, rad * 2f);
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(38, 0, 0, 0)))
+                g.FillEllipse(sh, new RectangleF(br.X, br.Y + 1.5f * s, br.Width, br.Height));
+            int topA = (int)Math.Round((enabled ? 18 : 10) + 44 * hover + 24 * press);
+            int botA = (int)Math.Round((enabled ? 8 : 5) + 22 * hover + 14 * press);
+            if (topA < 0) topA = 0; if (topA > 255) topA = 255;
+            if (botA < 0) botA = 0; if (botA > 255) botA = 255;
+            using (LinearGradientBrush bg = new LinearGradientBrush(new PointF(0, br.Top), new PointF(0, br.Bottom),
+                Color.FromArgb(topA, 255, 255, 255), Color.FromArgb(botA, 255, 255, 255)))
+                g.FillEllipse(bg, br);
+            int rimA = (int)Math.Round((enabled ? 32 : 16) + 46 * hover);
+            if (rimA > 255) rimA = 255;
+            using (Pen rim = new Pen(Color.FromArgb(rimA, 255, 255, 255), 1f * s))
+                g.DrawEllipse(rim, br);
+        }
+
+        private void DrawPlayButton(Graphics g, RectangleF r, bool playing, bool enabled, float s)
+        {
+            float hover = AnimVal(_hoverAnim, "play");
+            float press = AnimVal(_pressAnim, "play");
+            float k = 1f + 0.035f * hover - 0.05f * press;
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+            float rad = r.Width / 2f * k;
+            RectangleF br = new RectangleF(cx - rad, cy - rad, rad * 2f, rad * 2f);
+            if (hover > 0.015f)
             {
-                float inset = 2f * s + 1.2f * s * pressed - 0.8f * s * hover;
-                RectangleF hr = new RectangleF(r.X + inset, r.Y + inset, r.Width - inset * 2f, r.Height - inset * 2f);
-                int alpha = (int)Math.Round(24f * hover + 20f * pressed);
-                if (alpha > 1)
-                {
-                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                        g.FillEllipse(hb, hr);
-                }
+                float hr = rad + 4f * s;
+                using (Pen hp = new Pen(Color.FromArgb((int)Math.Round(56 * hover), 255, 255, 255), 1.5f * s))
+                    g.DrawEllipse(hp, new RectangleF(cx - hr, cy - hr, hr * 2f, hr * 2f));
             }
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(92, 0, 0, 0)))
+                g.FillEllipse(sh, new RectangleF(br.X + 0.5f * s, br.Y + 3f * s, br.Width, br.Height));
+            Color top = enabled ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(160, 240, 244, 252);
+            Color bot = enabled ? A(Tint(Color.FromArgb(232, 235, 244), _accent, 0.14f), 255) : Color.FromArgb(120, 210, 216, 228);
+            using (LinearGradientBrush bg = new LinearGradientBrush(new PointF(0, br.Top), new PointF(0, br.Bottom), top, bot))
+                g.FillEllipse(bg, br);
+            using (Pen rim = new Pen(Color.FromArgb(205, 255, 255, 255), 1.2f * s))
+                g.DrawEllipse(rim, new RectangleF(br.X + 0.6f * s, br.Y + 0.6f * s, br.Width - 1.2f * s, br.Height - 1.2f * s));
+            DrawPlayPauseGlyph(g, br, playing, enabled ? Color.FromArgb(255, 18, 24, 40) : Color.FromArgb(150, 18, 24, 40), s);
         }
 
         private void DrawStar(Graphics g, RectangleF box, bool filled, float s)
@@ -1019,13 +1553,13 @@ namespace PeripheralBattery
             float pop = _favPop;
             if (filled)
             {
-                float gr = (17.5f + 5.5f * pop) * s;
-                int ga = (int)Math.Round(Math.Min(78f, 40f + 32f * pop));
+                float gr = (15.5f + 4.5f * pop) * s;
+                int ga = (int)Math.Round(Math.Min(84f, 42f + 34f * pop));
                 using (SolidBrush glow = new SolidBrush(Color.FromArgb(ga, _accent.R, _accent.G, _accent.B)))
                     g.FillEllipse(glow, cx - gr, cy - gr + 0.6f * s, gr * 2f, gr * 2f);
             }
-            float k = 1f + 0.30f * pop;
-            float outer = 13f * s * k, inner = 5.9f * s * k;
+            float k = 1f + 0.28f * pop;
+            float outer = 11.3f * s * k, inner = 5.0f * s * k;
             PointF[] pts = new PointF[10];
             for (int i = 0; i < 10; i++)
             {
@@ -1047,7 +1581,7 @@ namespace PeripheralBattery
             }
             else
             {
-                using (Pen p = new Pen(Color.FromArgb(232, 250, 250, 252), 1.9f * s))
+                using (Pen p = new Pen(Color.FromArgb(232, 250, 250, 252), 1.8f * s))
                 {
                     p.LineJoin = LineJoin.Round;
                     p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
@@ -1078,29 +1612,25 @@ namespace PeripheralBattery
         private void DrawToast(Graphics g, RectangleF card, float s)
         {
             float op = ToastOpacity();
-            if (op <= 0.01f || _toastText.Length == 0) return;
-            using (Font f = new Font("Microsoft YaHei UI", 12.4f * s, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat())
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb((int)Math.Round(252 * op), 250, 250, 252)))
+            if (op <= 0.01f || _toastText.Length == 0 || _gdiToast == null) return;
+            string fitted = FitGdiText(_toastText, _gdiToast, card.Width - 84f * s);
+            Bitmap mask = GetGdiMask(fitted, _gdiToast);
+            if (mask == null) return;
+            int tw = mask.Width - 3;
+            float w = Math.Min(card.Width - 48f * s, Math.Max(96f * s, tw + 34f * s));
+            float h = 28f * s;
+            RectangleF tr = new RectangleF(card.X + (card.Width - w) / 2f, card.Y + 198f * s - h / 2f, w, h);
+            using (GraphicsPath path = GlassUi.Round(tr, h / 2f))
             {
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-                sf.Trimming = StringTrimming.EllipsisCharacter;
-                SizeF ts = g.MeasureString(_toastText, f);
-                float maxW = card.Width - 56f * s;
-                float w = Math.Min(maxW, Math.Max(92f * s, ts.Width + 34f * s));
-                float h = 27f * s;
-                RectangleF tr = new RectangleF(card.X + (card.Width - w) / 2f, card.Y + 216.5f * s - h / 2f, w, h);
-                using (GraphicsPath path = GlassUi.Round(tr, h / 2f))
-                {
-                    using (SolidBrush bg = new SolidBrush(Color.FromArgb((int)Math.Round(224 * op), 16, 19, 29)))
-                        g.FillPath(bg, path);
-                    using (Pen border = new Pen(Color.FromArgb((int)Math.Round(66 * op), 255, 255, 255), 1f * s))
-                        g.DrawPath(border, path);
-                }
-                g.DrawString(_toastText, f, tb, tr, sf);
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb((int)Math.Round(236 * op), 14, 17, 27)))
+                    g.FillPath(bg, path);
+                using (Pen border = new Pen(Color.FromArgb((int)Math.Round(64 * op), 255, 255, 255), 1f * s))
+                    g.DrawPath(border, path);
             }
+            Bitmap col = GetGdiColored(fitted, _gdiToast, Color.FromArgb(255, 250, 251, 253), Color.FromArgb(255, 250, 251, 253), 255);
+            int ix = (int)Math.Round(tr.X + (tr.Width - tw) / 2f) - 1;
+            int iy = (int)Math.Round(tr.Y + (tr.Height - (mask.Height - 3)) / 2f) - 1;
+            DrawMaskFaded(g, col, ix, iy, op);
         }
 
         private void DrawSkipIcon(Graphics g, RectangleF box, int dir, float s)
@@ -1111,8 +1641,8 @@ namespace PeripheralBattery
         private void DrawSkipIcon(Graphics g, RectangleF box, int dir, float s, int alpha)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float h = 21f * s, ht = h / 2f;
-            float barW = 3.2f * s, gap = 1.6f * s, triW = 9.2f * s;
+            float h = 18f * s, ht = h / 2f;
+            float barW = 3f * s, gap = 1.5f * s, triW = 7.6f * s;
             float total = barW + gap + triW + gap + triW;
             using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 250, 250, 252)))
             {
@@ -1164,9 +1694,9 @@ namespace PeripheralBattery
             {
                 if (playing)
                 {
-                    float bw = 5.4f * s, gap = 4.6f * s, h = 27f * s;
-                    using (GraphicsPath p1 = GlassUi.Round(new RectangleF(cx - gap / 2f - bw, cy - h / 2f, bw, h), 1.5f * s))
-                    using (GraphicsPath p2 = GlassUi.Round(new RectangleF(cx + gap / 2f, cy - h / 2f, bw, h), 1.5f * s))
+                    float bw = 5.6f * s, gap = 4.8f * s, h = 23f * s;
+                    using (GraphicsPath p1 = GlassUi.Round(new RectangleF(cx - gap / 2f - bw, cy - h / 2f, bw, h), 1.6f * s))
+                    using (GraphicsPath p2 = GlassUi.Round(new RectangleF(cx + gap / 2f, cy - h / 2f, bw, h), 1.6f * s))
                     {
                         g.FillPath(b, p1);
                         g.FillPath(b, p2);
@@ -1174,13 +1704,14 @@ namespace PeripheralBattery
                 }
                 else
                 {
-                    float w = 21f * s, h = 25f * s;
-                    float ox = cx + 2f * s;
+                    float h = 21f * s;
+                    float half = 9.6f * s;
+                    float ox = cx + 2.4f * s;
                     g.FillPolygon(b, new PointF[]
                     {
-                        new PointF(ox - w * 0.42f, cy - h / 2f),
-                        new PointF(ox + w * 0.58f, cy),
-                        new PointF(ox - w * 0.42f, cy + h / 2f)
+                        new PointF(ox - half, cy - h / 2f),
+                        new PointF(ox + half, cy),
+                        new PointF(ox - half, cy + h / 2f)
                     });
                 }
             }
@@ -1189,88 +1720,29 @@ namespace PeripheralBattery
         private void DrawOutputIcon(Graphics g, RectangleF box, float s)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            using (Pen p = new Pen(Color.FromArgb(232, 250, 250, 252), 1.8f * s))
+            float ox = cx - 3.8f * s;
+            int alpha = 232;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 250, 250, 252)))
+            using (Pen p = new Pen(Color.FromArgb(alpha, 250, 250, 252), 1.7f * s))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                // 底部朝上的实心/描边三角
-                PointF[] tri = new PointF[]
+                float x0 = ox - 10.2f * s, x1 = ox - 5.4f * s, x2 = ox + 0.8f * s;
+                using (GraphicsPath body = new GraphicsPath())
                 {
-                    new PointF(cx, cy + 2.6f * s),
-                    new PointF(cx + 6.2f * s, cy + 10.8f * s),
-                    new PointF(cx - 6.2f * s, cy + 10.8f * s)
-                };
-                g.DrawPolygon(p, tri);
-                // 顶部同心弧（音频输出/投放）
-                for (int i = 0; i < 2; i++)
-                {
-                    float rad = (8.2f + i * 5.0f) * s;
-                    g.DrawArc(p, cx - rad, cy + 9.2f * s - rad, rad * 2f, rad * 2f, 198f, 144f);
-                }
-            }
-        }
-
-        /// <summary>当前句逐字高亮：底字为柔和灰蓝，已唱部分按进度裁剪为高亮白，支持居中与超长省略。</summary>
-        private void DrawLyricFill(Graphics g, string text, Font font, RectangleF rect, float progress, float s)
-        {
-            if (string.IsNullOrEmpty(text) || rect.Width < 4f) return;
-            float fullW;
-            string shown = FitCenteredText(g, text, font, rect.Width, out fullW);
-            float x = rect.X + (rect.Width - fullW) / 2f;
-            float y = rect.Y + (rect.Height - font.GetHeight(g)) / 2f;
-            float p = Math.Max(0f, Math.Min(1f, progress));
-            Color played = Color.FromArgb(255, 250, 250, 252);
-            Color rest = Color.FromArgb(148, 200, 214, 236);
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
-                sf.Alignment = StringAlignment.Near;
-                sf.LineAlignment = StringAlignment.Near;
-                using (SolidBrush rb = new SolidBrush(rest)) g.DrawString(shown, font, rb, new PointF(x, y), sf);
-                if (p > 0.001f)
-                {
-                    GraphicsState st = g.Save();
-                    try
+                    body.AddPolygon(new PointF[]
                     {
-                        g.SetClip(new RectangleF(x - 1f, rect.Y - 2f, fullW * p + 1f, rect.Height + 4f), CombineMode.Intersect);
-                        using (LinearGradientBrush pb = new LinearGradientBrush(
-                            new RectangleF(x - 2f, y - 2f, Math.Max(4f, fullW + 4f), Math.Max(4f, font.GetHeight(g) + 4f)),
-                            played, Color.White, 0f))
-                            g.DrawString(shown, font, pb, new PointF(x, y), sf);
-                    }
-                    finally { g.Restore(st); }
+                        new PointF(x0, cy - 2.9f * s),
+                        new PointF(x1, cy - 2.9f * s),
+                        new PointF(x2, cy - 7.8f * s),
+                        new PointF(x2, cy + 7.8f * s),
+                        new PointF(x1, cy + 2.9f * s),
+                        new PointF(x0, cy + 2.9f * s)
+                    });
+                    g.FillPath(b, body);
                 }
-            }
-        }
-
-        private string FitCenteredText(Graphics g, string text, Font font, float maxW, out float width)
-        {
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
-                width = g.MeasureString(text, font, 10000, sf).Width;
-                if (width <= maxW) return text;
-                for (int len = text.Length - 1; len >= 1; len--)
-                {
-                    string cand = text.Substring(0, len).TrimEnd() + "…";
-                    float w = g.MeasureString(cand, font, 10000, sf).Width;
-                    if (w <= maxW) { width = w; return cand; }
-                }
-                width = g.MeasureString("…", font, 10000, sf).Width;
-                return "…";
-            }
-        }
-
-        private void DrawTrim(Graphics g, string text, Font font, Color color, RectangleF rect, StringAlignment align)
-        {
-            if (string.IsNullOrEmpty(text) || rect.Width < 4f) return;
-            using (StringFormat sf = new StringFormat())
-            using (SolidBrush b = new SolidBrush(color))
-            {
-                sf.Alignment = align;
-                sf.LineAlignment = StringAlignment.Center;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-                sf.Trimming = StringTrimming.EllipsisCharacter;
-                g.DrawString(text, font, b, rect, sf);
+                // 两道声波
+                g.DrawArc(p, ox + 1.8f * s, cy - 5.4f * s, 10.8f * s, 10.8f * s, -48f, 96f);
+                g.DrawArc(p, ox + 1.8f * s, cy - 9.0f * s, 18.0f * s, 18.0f * s, -48f, 96f);
             }
         }
 
@@ -1438,6 +1910,8 @@ namespace PeripheralBattery
                 try { MediaFavoritesStore.Changed -= OnFavoritesChanged; } catch { }
                 try { _timer.Stop(); _timer.Dispose(); } catch { }
                 try { ClearSceneCache(); } catch { }
+                try { ClearBackdrop(); } catch { }
+                try { ClearGlassCache(); } catch { }
                 try { if (_cover != null) { _cover.Dispose(); _cover = null; } } catch { }
                 DisposeFonts();
             }

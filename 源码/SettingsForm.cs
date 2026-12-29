@@ -76,7 +76,7 @@ namespace PeripheralBattery
         private string _aboutUpdateUrl = "";
         private Bitmap _aboutQrWechat, _aboutQrAlipay, _aboutLogo;
         private const string AboutThanksText = "掌外由个人开发者持续维护，坚持绿色免安装、无广告、无强制登录。如果它帮到了你，欢迎扫码请开发者喝杯咖啡；每一份心意都会用于后续开发、设备测试与服务开销，感谢你的理解与支持！";
-        private const string AboutFeedbackText = "遇到问题或有功能建议？点击上方「问题反馈」提交 Issue，或访问官网查看更新说明，我们会尽快查看处理。";
+        private const string AboutFeedbackText = "遇到问题或有功能建议？点击上方「问题反馈」填写描述并附带脱敏运行日志，自动预填 GitHub Issue，也可保存完整日志包供我们排查。";
         private const string AboutDisclaimerText = "免责声明：掌外为个人开发者作品，与华为、Apple、JBL、小度、索尼等品牌无隶属、合作或背书关系；相关品牌与商标归各自权利人所有。功能与可控制项取决于具体设备型号、固件、连接方式与系统环境。";
         private readonly List<RectangleF> _lyricsModeHits = new List<RectangleF>();
         private readonly List<RectangleF> _lyricsStyleHits = new List<RectangleF>();
@@ -124,6 +124,7 @@ namespace PeripheralBattery
         private RectangleF _lyricsBgOpMinus, _lyricsBgOpPill, _lyricsBgOpPlus;
         private RectangleF _lyricsPopOpMinus, _lyricsPopOpPill, _lyricsPopOpPlus;
         private RectangleF _lyricsTextAuto, _lyricsTextDark, _lyricsTextLight;
+        private RectangleF _lyricsFloatLock, _lyricsFloatReset;
         private readonly List<RectangleF> _tbStateHits = new List<RectangleF>();
         private readonly List<RectangleF> _tbModeHits = new List<RectangleF>();
         private int _selectedTbState = 0;
@@ -311,7 +312,7 @@ namespace PeripheralBattery
             float taskbarY = trayY + trayH + 10f;
             const float taskbarH = 300f;
             float lyricsY = taskbarY + taskbarH + 10f;
-            const float lyricsH = 432f;
+            const float lyricsH = 492f;
             float displayY = lyricsY + lyricsH + 10f;
             float audioY = displayY + 206f + 10f;
             _cardGeneral = new RectangleF(24f, 76f + oy, W - 48f, generalH);
@@ -485,10 +486,13 @@ namespace PeripheralBattery
             _lyricsTextAuto = new RectangleF(lInnerX, lyy + 322f, 96f, 30f);
             _lyricsTextDark = new RectangleF(lInnerX + 104f, lyy + 322f, 86f, 30f);
             _lyricsTextLight = new RectangleF(lInnerX + 198f, lyy + 322f, 86f, 30f);
+            // 悬浮位置：鼠标穿透开关 + 一键回到默认位置（歌词条默认停靠任务栏内）
+            _lyricsFloatLock = new RectangleF(lInnerX, lyy + 362f, 160f, 30f);
+            _lyricsFloatReset = new RectangleF(lInnerX + 168f, lyy + 362f, 108f, 30f);
             // v18.63：歌词卡片底部总开关
             float lyRowW = _cardLyrics.Width - 44f;
-            _toggleRow8 = new RectangleF(lyx + 22f, lyy + 366f, lyRowW, 30f);
-            _switch8 = new RectangleF(lyx + 22f + lyRowW - 44f, lyy + 369f, 44f, 24f);
+            _toggleRow8 = new RectangleF(lyx + 22f, lyy + 410f, lyRowW, 30f);
+            _switch8 = new RectangleF(lyx + 22f + lyRowW - 44f, lyy + 413f, 44f, 24f);
 
             // 音频播放输出：端点胶囊两列排布
             _audioHits.Clear();
@@ -994,6 +998,8 @@ namespace PeripheralBattery
             if (_lyricsTextAuto.Contains(pt)) return "lytxtauto";
             if (_lyricsTextDark.Contains(pt)) return "lytxtdark";
             if (_lyricsTextLight.Contains(pt)) return "lytxtlight";
+            if (_lyricsFloatLock.Contains(pt)) return "lyfloatlock";
+            if (_lyricsFloatReset.Contains(pt)) return "lyfloatreset";
             if (_hsCaseBtn.Contains(pt)) return "hscase";
             if (_hsAllBtn.Contains(pt)) return "hsall";
             if (_thMinus.Contains(pt)) return "th-";
@@ -1188,6 +1194,32 @@ namespace PeripheralBattery
             if (pressed == "lytxtauto") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "auto"; }); return; }
             if (pressed == "lytxtdark") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "dark"; }); return; }
             if (pressed == "lytxtlight") { ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.TextMode = "light"; }); return; }
+            if (pressed == "lyfloatlock" || pressed == "lyfloatreset")
+            {
+                TaskbarLyricsConfig cur = _state.Config.TaskbarLyrics;
+                bool floatReady = _state.Config.ShowTaskbarMedia && cur != null
+                    && string.Equals(TaskbarLyricsConfig.NormalizeMode(cur.Mode), "floating", StringComparison.OrdinalIgnoreCase);
+                if (!floatReady) return;
+                if (pressed == "lyfloatlock")
+                {
+                    ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg) { cfg.Locked = !cfg.Locked; });
+                }
+                else
+                {
+                    ApplyLyricsChange(delegate (TaskbarLyricsConfig cfg)
+                    {
+                        cfg.FloatX = -1;
+                        cfg.FloatY = -1;
+                        if (TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle) == "panel")
+                        {
+                            cfg.IslandCollapse = "taskbar";
+                            cfg.IslandTaskbarX = -1;
+                            cfg.IslandTaskbarY = -1;
+                        }
+                    });
+                }
+                return;
+            }
             if (pressed.StartsWith("lymode"))
             {
                 int li;
@@ -1235,7 +1267,7 @@ namespace PeripheralBattery
             if (pressed == "folder") { if (OpenDataFolderRequested != null) OpenDataFolderRequested(); return; }
             if (pressed == "exit") { if (ExitRequested != null) ExitRequested(); return; }
             if (pressed == "aboutupdate") { CheckAppUpdates(); return; }
-            if (pressed == "aboutfeedback") { OpenUrl(AppUpdateService.FeedbackUrl); return; }
+            if (pressed == "aboutfeedback") { _pressedKey = ""; FeedbackDialog.Open(this); return; }
             if (pressed == "aboutsite") { OpenUrl(AppUpdateService.WebsiteUrl); return; }
             if (pressed == "aboutgithub") { OpenUrl(AppUpdateService.GitHubUrl); return; }
             if (pressed == "aboutgitee") { OpenUrl(AppUpdateService.GiteeUrl); return; }
@@ -3246,12 +3278,33 @@ namespace PeripheralBattery
                 using (SolidBrush hb2 = new SolidBrush(Muted))
                     g.DrawString(tInfo, _fHint, hb2, new RectangleF(_lyricsTextLight.Right + 10f, card.Y + 322f, card.Right - 24f - (_lyricsTextLight.Right + 10f), 30f), hf2);
             }
+
+            // 悬浮位置：鼠标穿透锁定开关 + 一键恢复默认位置（歌词条默认停靠任务栏内）；穿透状态下支持按住 Alt 拖动歌词
+            DrawSettingLabel(g, "悬浮位置", card.X + 22f, card.Y + 362f, 94f, 30f);
+            GlassUi.DrawGlassButton(g, _lyricsFloatLock, cfg.Locked ? "鼠标穿透 · 已锁定" : "鼠标穿透", _fButton,
+                floatMode && _hoverKey == "lyfloatlock", floatMode && _pressedKey == "lyfloatlock", floatMode && cfg.Locked, false, floatMode, floatMode ? HoverT("lyfloatlock") : 0f);
+            string fsNow = TaskbarLyricsConfig.NormalizeFloatStyle(cfg.FloatStyle);
+            string resetLabel = fsNow == "bar" ? "回到任务栏" : (fsNow == "panel" ? "停靠任务栏" : "恢复默认");
+            GlassUi.DrawGlassButton(g, _lyricsFloatReset, resetLabel, _fButton,
+                floatMode && _hoverKey == "lyfloatreset", floatMode && _pressedKey == "lyfloatreset", false, false, floatMode, floatMode ? HoverT("lyfloatreset") : 0f);
+            using (StringFormat hf3 = new StringFormat())
+            {
+                hf3.LineAlignment = StringAlignment.Center;
+                hf3.FormatFlags = StringFormatFlags.NoWrap;
+                hf3.Trimming = StringTrimming.EllipsisCharacter;
+                string posInfo = !floatMode
+                    ? "切到「悬浮歌词」后可调整位置与鼠标穿透"
+                    : (cfg.Locked ? "穿透中 · 按住 Alt 拖动自定义" : (fsNow == "panel" ? "拖动胶囊或展开面板到任意位置" : "直接拖动到桌面任意位置"));
+                using (SolidBrush hb3 = new SolidBrush(Muted))
+                    g.DrawString(posInfo, _fHint, hb3, new RectangleF(_lyricsFloatReset.Right + 10f, card.Y + 362f, card.Right - 24f - (_lyricsFloatReset.Right + 10f), 30f), hf3);
+            }
+
             // v18.63：歌词卡片底部总开关（与「任务栏与低电量提醒」里的开关共用同一配置）
             using (Pen p = new Pen(Color.FromArgb(105, 255, 255, 255), 1f))
-                g.DrawLine(p, card.X + 22f, card.Y + 358f, card.Right - 22f, card.Y + 358f);
+                g.DrawLine(p, card.X + 22f, card.Y + 402f, card.Right - 22f, card.Y + 402f);
             DrawToggleRow(g, _toggleRow8, _switch8, 8, "启用任务栏歌词与播放控制（任务栏胶囊 / 灵动岛 / 悬浮歌词）");
             using (SolidBrush hb = new SolidBrush(Muted))
-                g.DrawString("灵动岛面板：点击胶囊弹簧展开，移开或点别处收起；底部可切换收起至任务栏胶囊/悬浮球，胶囊停靠任务栏内并可沿任务栏拖动", _fHint, hb, new PointF(card.X + 24f, card.Y + 404f));
+                g.DrawString("灵动岛面板：点击胶囊弹簧展开，移开或点别处收起；底部可切换任务栏胶囊/悬浮球，胶囊和展开面板都可拖到桌面任意位置", _fHint, hb, new PointF(card.X + 24f, card.Y + 448f));
         }
 
         private void DrawStepperSymbol(Graphics g, RectangleF r, bool plus, float hoverT)

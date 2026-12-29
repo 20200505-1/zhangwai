@@ -47,8 +47,10 @@ namespace PeripheralBattery
         public string TextMode = "auto";
         // v18.53：灵动岛面板收起形态——taskbar=收起为停靠在任务栏内的胶囊（默认），ball=收成悬浮球
         public string IslandCollapse = "taskbar";
-        // v18.57：任务栏胶囊在任务栏内的横向位置（屏幕像素 X，可沿任务栏拖动）；-1 表示自动停在系统托盘左侧空位
+        // v18.57：任务栏胶囊的横向位置（屏幕像素 X）；-1 表示自动停在系统托盘左侧空位
+        // v18.69：胶囊可自由拖到桌面任意位置，Y=-1 表示自动垂直居中停靠在任务栏内
         public int IslandTaskbarX = -1;
+        public int IslandTaskbarY = -1;
         // 悬浮球位置（屏幕像素左上角，窗口含外圈宽度 68*缩放）；-1 表示自动停靠在工作区右侧
         public int BallX = -1;
         public int BallY = -1;
@@ -267,6 +269,15 @@ namespace PeripheralBattery
         /// <summary>切歌时调用；同一首歌不重复请求。force=true 时清理该曲缓存并重新联网匹配。</summary>
         public static void Request(string title, string artist, long durationMs, string localDir, bool force)
         {
+            Request(title, artist, durationMs, localDir, force, "");
+        }
+
+        /// <summary>
+        /// 适配 QQ 音乐 / 网易云 / 酷狗 / 酷我 / 汽水等平台：platform 为当前播放平台 key（qqmusic/cloudmusic/kugou/...），
+        /// 歌词匹配时优先使用与播放平台一致的歌词源，再回退其它在线源与 LRCLIB。
+        /// </summary>
+        public static void Request(string title, string artist, long durationMs, string localDir, bool force, string platform)
+        {
             string key = TrackKey(title, artist);
             if (key == "|") { Clear(); return; }
             string cacheBase = CacheBase(key);
@@ -296,10 +307,11 @@ namespace PeripheralBattery
                     return;
                 }
                 string capTitle = title ?? "", capArtist = artist ?? "", capLocal = localDir ?? "";
+                string capPlatform = platform ?? "";
                 long capDur = durationMs;
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    LyricsFetchState result = LoadTrack(gen, key, cacheBase, capTitle, capArtist, capDur, capLocal);
+                    LyricsFetchState result = LoadTrack(gen, key, cacheBase, capTitle, capArtist, capDur, capLocal, capPlatform);
                     lock (_gate)
                     {
                         if (gen != _generation) return;
@@ -455,7 +467,7 @@ namespace PeripheralBattery
                     st.CoverPath = File.Exists(cacheBase + ".cover") ? cacheBase + ".cover" : "";
                     return st;
                 }
-                LyricsFetchState fb = LoadTrack(gen, key, cacheBase, title, artist, durationMs, localDir);
+                LyricsFetchState fb = LoadTrack(gen, key, cacheBase, title, artist, durationMs, localDir, "");
                 if (fb != null && fb.Doc != null && fb.Doc.Lines != null && fb.Doc.Lines.Count > 0)
                 {
                     if (!string.IsNullOrEmpty(coverUrl)) EnsureLxCachedCover(cacheBase, coverUrl, "", true);
@@ -504,7 +516,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + pathAndQuery);
                 req.Method = "GET";
-                req.UserAgent = "ZhangwaiHub/1.0.4";
+                req.UserAgent = "ZhangwaiHub/1.0.5";
                 req.Accept = "*/*";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -882,7 +894,7 @@ namespace PeripheralBattery
             catch (Exception ex) { detail = ex.Message; return false; }
         }
 
-        private static LyricsFetchState LoadTrack(int gen, string key, string cacheBase, string title, string artist, long durationMs, string localDir)
+        private static LyricsFetchState LoadTrack(int gen, string key, string cacheBase, string title, string artist, long durationMs, string localDir, string platform)
         {
             LyricsFetchState st = new LyricsFetchState();
             st.Generation = gen;
@@ -922,8 +934,8 @@ namespace PeripheralBattery
                     catch { }
                 }
 
-                // 3) 在线多源：网易云音乐 + LRCLIB（按匹配评分择优）
-                LyricsDocument online = FetchOnline(title, artist, durationMs, cacheBase);
+                // 3) 在线多源：按当前播放平台优先匹配（QQ 音乐 / 网易云 / 酷狗）+ LRCLIB
+                LyricsDocument online = FetchOnline(title, artist, durationMs, cacheBase, platform);
                 if (online != null && online.Lines != null && online.Lines.Count > 0)
                 {
                     st.Doc = online;
@@ -1016,17 +1028,31 @@ namespace PeripheralBattery
             public int Order;
         }
 
-        private static LyricsDocument FetchOnline(string title, string artist, long durationMs, string cacheBase)
+        private static LyricsDocument FetchOnline(string title, string artist, long durationMs, string cacheBase, string platform)
         {
             Candidate best = null;
-            try
+            string plat = (platform ?? "").Trim().ToLowerInvariant();
+            // 平台优先顺序：QQ 音乐 / 酷狗先走与播放平台同源的歌词库，其它平台默认网易云优先；任何一步找到高匹配即停止，减少等待
+            List<string> order = new List<string>();
+            if (plat == "qqmusic") { order.Add("qq"); order.Add("netease"); order.Add("kugou"); }
+            else if (plat == "kugou") { order.Add("kugou"); order.Add("netease"); order.Add("qq"); }
+            else { order.Add("netease"); order.Add("qq"); order.Add("kugou"); }
+            for (int si = 0; si < order.Count; si++)
             {
-                Candidate ne = FetchNetEase(title, artist, durationMs);
-                if (ne != null && ne.Score >= 58 && !string.IsNullOrEmpty(ne.SyncedLyrics)) best = ne;
+                Candidate c = null;
+                try
+                {
+                    if (order[si] == "qq") c = FetchQQMusic(title, artist, durationMs);
+                    else if (order[si] == "netease") c = FetchNetEase(title, artist, durationMs);
+                    else if (order[si] == "kugou") c = FetchKugou(title, artist, durationMs);
+                }
+                catch { c = null; }
+                if (c != null && !string.IsNullOrEmpty(c.SyncedLyrics) && c.Score >= 50)
+                {
+                    if (best == null || c.Score > best.Score + 4) best = c;
+                    if (best.Score >= 84) break;
+                }
             }
-            catch { }
-            // 网易云已给出「歌名+歌手」匹配（含时长差异导致分数略降）时不再串联等待 LRCLIB：
-            // 网易云带封面、翻译且多为简体，部分网络下 LRCLIB 也不可达。
             if (best == null || best.Score < 72)
             {
                 try
@@ -1038,12 +1064,13 @@ namespace PeripheralBattery
             }
             if (best == null) return null;
 
-            // 下载专辑封面（仅网易云候选有）
+            // 下载专辑封面（网易云/QQ 候选带封面 URL；SMTC 自带封面会优先在界面层使用）
             if (!string.IsNullOrEmpty(best.CoverUrl))
             {
                 try
                 {
-                    byte[] data = HttpGetBytes(best.CoverUrl, 2600, "https://music.163.com/");
+                    string referer = best.Source == "QQ音乐" ? "https://y.qq.com/" : "https://music.163.com/";
+                    byte[] data = HttpGetBytes(best.CoverUrl, 2600, referer);
                     if (data != null && data.Length > 512)
                         File.WriteAllBytes(cacheBase + ".cover", data);
                 }
@@ -1057,6 +1084,233 @@ namespace PeripheralBattery
             doc.TrackTitle = best.Title ?? title ?? "";
             doc.TrackArtist = best.Artist ?? artist ?? "";
             return doc;
+        }
+
+        private sealed class QQSearchItem
+        {
+            public string Mid = "";
+            public string Id = "";
+            public string Name = "";
+            public string Singer = "";
+            public int Score;
+        }
+
+        /// <summary>QQ 音乐在线歌词源：smartbox 搜索 + fcg_query_lyric_new 歌词（含翻译）+ 单曲详情补专辑封面。</summary>
+        private static Candidate FetchQQMusic(string title, string artist, long durationMs)
+        {
+            string q = ((title ?? "") + " " + (artist ?? "")).Trim();
+            if (q.Length == 0) return null;
+            List<QQSearchItem> cands = new List<QQSearchItem>();
+            AddQQSearchCandidates(q, title, artist, durationMs, cands);
+            // smartbox 对「歌名+歌手」有时只返回一条翻奏/鼓谱结果（如《圣诞星 周杰伦》），再用纯歌名补搜合并候选
+            bool hasStrong = false;
+            for (int i = 0; i < cands.Count; i++) if (cands[i].Score >= 84) { hasStrong = true; break; }
+            string plainTitle = (title ?? "").Trim();
+            if (!hasStrong && plainTitle.Length > 0 && plainTitle != q)
+                AddQQSearchCandidates(plainTitle, title, artist, durationMs, cands);
+            if (cands.Count == 0) return null;
+            cands.Sort(delegate(QQSearchItem a, QQSearchItem b) { return b.Score.CompareTo(a.Score); });
+            int tries = Math.Min(3, cands.Count);
+            for (int ci = 0; ci < tries; ci++)
+            {
+                QQSearchItem it = cands[ci];
+                if (it.Score < 50) break;
+                string lbody = HttpGetString("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" + Uri.EscapeDataString(it.Mid)
+                    + "&format=json&nobase64=1&g_tk=5381", 5500, "https://y.qq.com/");
+                if (string.IsNullOrEmpty(lbody)) continue;
+                string lrc = "";
+                string trans = "";
+                try
+                {
+                    object lroot = _json.DeserializeObject(lbody);
+                    lrc = Str(lroot as IDictionary<string, object>, "lyric");
+                    trans = Str(lroot as IDictionary<string, object>, "trans");
+                }
+                catch { continue; }
+                if (lrc.Length == 0) continue;
+                if (lrc.IndexOf('[') < 0)
+                {
+                    string decoded = TryDecodeBase64Utf8(lrc);
+                    if (decoded.Length > 0) lrc = decoded;
+                }
+                if (trans.IndexOf('[') < 0 && trans.Length > 0)
+                {
+                    string decodedT = TryDecodeBase64Utf8(trans);
+                    if (decodedT.Length > 0) trans = decodedT;
+                }
+                lrc = DecodeBasicHtml(lrc);
+                trans = DecodeBasicHtml(trans ?? "");
+                if (!HasTimedLyric(lrc)) continue;
+                if (Regex.IsMatch(lrc, @"没有填词的纯音乐|此歌曲为没有填词|纯音乐[，,]?\s*请您?欣赏")) continue;
+                string cover = "";
+                long qqDur = 0;
+                try
+                {
+                    string dbody = HttpGetString("https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=" + Uri.EscapeDataString(it.Mid) + "&format=json&platform=yqq", 3500, "https://y.qq.com/");
+                    object droot = string.IsNullOrEmpty(dbody) ? null : _json.DeserializeObject(dbody);
+                    object[] darr = GetMember(droot, "data") as object[];
+                    if (darr != null && darr.Length > 0)
+                    {
+                        IDictionary<string, object> d0 = darr[0] as IDictionary<string, object>;
+                        IDictionary<string, object> album = d0 != null ? GetMember(d0, "album") as IDictionary<string, object> : null;
+                        string amid = album != null ? Str(album, "mid") : "";
+                        if (amid.Length > 0) cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + amid + ".jpg";
+                        long sec = d0 != null ? Long(d0, "interval") : 0;
+                        if (sec > 0) qqDur = sec * 1000L;
+                    }
+                }
+                catch { }
+                Candidate cand = new Candidate();
+                cand.Source = "QQ音乐";
+                cand.Id = it.Mid;
+                cand.Title = it.Name;
+                cand.Artist = it.Singer;
+                cand.CoverUrl = cover;
+                cand.DurationMs = qqDur;
+                cand.SyncedLyrics = lrc;
+                cand.Translation = trans ?? "";
+                cand.Score = ScoreCandidate(title, artist, durationMs, it.Name, it.Singer, qqDur);
+                return cand;
+            }
+            return null;
+        }
+
+        private static void AddQQSearchCandidates(string query, string title, string artist, long durationMs, List<QQSearchItem> cands)
+        {
+            try
+            {
+                string searchUrl = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=" + Uri.EscapeDataString(query) + "&g_tk=5381&format=json";
+                string body = HttpGetString(searchUrl, 5500, "https://y.qq.com/");
+                if (string.IsNullOrEmpty(body)) return;
+                object root = _json.DeserializeObject(body);
+                object data = GetMember(root, "data");
+                object song = GetMember(data, "song");
+                object[] items = GetMember(song, "itemlist") as object[];
+                if (items == null || items.Length == 0) return;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    IDictionary<string, object> s = items[i] as IDictionary<string, object>;
+                    if (s == null) continue;
+                    string mid = Str(s, "mid");
+                    if (mid.Length == 0) continue;
+                    bool dup = false;
+                    for (int k = 0; k < cands.Count; k++) if (cands[k].Mid == mid) { dup = true; break; }
+                    if (dup) continue;
+                    QQSearchItem it = new QQSearchItem();
+                    it.Mid = mid;
+                    it.Id = Str(s, "id");
+                    it.Name = Str(s, "name");
+                    it.Singer = Str(s, "singer");
+                    it.Score = ScoreCandidate(title, artist, durationMs, it.Name, it.Singer, 0);
+                    cands.Add(it);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>酷狗音乐在线歌词源：songsearch_v2 搜索 + krcs 匹配 + lyrics 下载（LRC）。</summary>
+        private static Candidate FetchKugou(string title, string artist, long durationMs)
+        {
+            string q = ((title ?? "") + " " + (artist ?? "")).Trim();
+            if (q.Length == 0) return null;
+            string url = "https://songsearch.kugou.com/song_search_v2?keyword=" + Uri.EscapeDataString(q)
+                + "&page=1&pagesize=8&platform=WebFilter&tag=em&filter=2&iscorrection=1&privilege_filter=0";
+            string body = HttpGetString(url, 5500, "https://www.kugou.com/");
+            if (string.IsNullOrEmpty(body)) return null;
+            object root = _json.DeserializeObject(body);
+            object data = GetMember(root, "data");
+            object[] lists = GetMember(data, "lists") as object[];
+            if (lists == null || lists.Length == 0) return null;
+            List<Candidate> cands = new List<Candidate>();
+            for (int i = 0; i < lists.Length; i++)
+            {
+                IDictionary<string, object> s = lists[i] as IDictionary<string, object>;
+                if (s == null) continue;
+                string hash = Str(s, "FileHash");
+                if (hash.Length == 0) continue;
+                string name = Regex.Replace(Str(s, "SongName"), "<[^>]+>", "");
+                string singer = Regex.Replace(Str(s, "SingerName"), "<[^>]+>", "");
+                long durSec = Long(s, "Duration");
+                Candidate c = new Candidate();
+                c.Source = "酷狗音乐";
+                c.Id = hash;
+                c.Title = DecodeBasicHtml(name);
+                c.Artist = DecodeBasicHtml(singer);
+                c.DurationMs = durSec * 1000L;
+                c.Score = ScoreCandidate(title, artist, durationMs, c.Title, c.Artist, c.DurationMs);
+                c.Order = cands.Count;
+                cands.Add(c);
+            }
+            if (cands.Count == 0) return null;
+            cands.Sort(delegate(Candidate a, Candidate b)
+            {
+                int d = b.Score.CompareTo(a.Score);
+                return d != 0 ? d : a.Order.CompareTo(b.Order);
+            });
+            int tries = Math.Min(3, cands.Count);
+            for (int ci = 0; ci < tries; ci++)
+            {
+                Candidate cand = cands[ci];
+                if (cand.Score < 50) break;
+                string kw = ((cand.Title ?? "") + " " + (cand.Artist ?? "")).Trim();
+                long sec = cand.DurationMs > 0 ? cand.DurationMs / 1000L : 0;
+                string kurl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=" + Uri.EscapeDataString(kw)
+                    + "&duration=" + sec.ToString(CultureInfo.InvariantCulture) + "&hash=" + Uri.EscapeDataString(cand.Id);
+                string kbody = HttpGetString(kurl, 5000, "https://www.kugou.com/");
+                if (string.IsNullOrEmpty(kbody)) continue;
+                string content = "";
+                try
+                {
+                    object kroot = _json.DeserializeObject(kbody);
+                    object[] cs = GetMember(kroot, "candidates") as object[];
+                    if (cs == null || cs.Length == 0) continue;
+                    for (int k = 0; k < Math.Min(3, cs.Length); k++)
+                    {
+                        IDictionary<string, object> cd = cs[k] as IDictionary<string, object>;
+                        if (cd == null) continue;
+                        string id = Str(cd, "id");
+                        string access = Str(cd, "accesskey");
+                        if (id.Length == 0 || access.Length == 0) continue;
+                        string durl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=" + Uri.EscapeDataString(id)
+                            + "&accesskey=" + Uri.EscapeDataString(access) + "&fmt=lrc&charset=utf8";
+                        string dbody = HttpGetString(durl, 5000, "https://www.kugou.com/");
+                        if (string.IsNullOrEmpty(dbody)) continue;
+                        object droot = _json.DeserializeObject(dbody);
+                        string b64 = Str(droot as IDictionary<string, object>, "content");
+                        if (b64.Length == 0) continue;
+                        string lrc = TryDecodeBase64Utf8(b64);
+                        if (lrc.Length > 0 && HasTimedLyric(lrc)) { content = lrc; break; }
+                    }
+                }
+                catch { content = ""; }
+                if (content.Length == 0) continue;
+                if (Regex.IsMatch(content, @"没有填词的纯音乐|此歌曲为没有填词|纯音乐[，,]?\s*请您?欣赏")) continue;
+                cand.SyncedLyrics = content;
+                cand.Translation = "";
+                return cand;
+            }
+            return null;
+        }
+
+        private static string TryDecodeBase64Utf8(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            try
+            {
+                string t = Regex.Replace(s.Trim(), @"\s+", "");
+                byte[] data = Convert.FromBase64String(t);
+                if (data == null || data.Length == 0) return "";
+                return Encoding.UTF8.GetString(data);
+            }
+            catch { return ""; }
+        }
+
+        private static string DecodeBasicHtml(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("&apos;", "'").Replace("&quot;", "\"").Replace("&lt;", "<").Replace("&gt;", ">");
+            s = s.Replace("&#39;", "'").Replace("&nbsp;", " ").Replace("&amp;", "&");
+            return s;
         }
 
         private static Candidate FetchNetEase(string title, string artist, long durationMs)
@@ -1312,7 +1566,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZhangwaiHub/1.0.4";
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ZhangwaiHub/1.0.5";
                 req.Accept = "*/*";
                 if (!string.IsNullOrEmpty(referer)) req.Referer = referer;
                 req.Timeout = timeoutMs;
