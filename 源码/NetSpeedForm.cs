@@ -62,6 +62,15 @@ namespace PeripheralBattery
         private bool _dragging;
         private Point _dragOffset;
 
+        // v1.0.8：信通院官方节点选择（默认自动优选，可切换附近官方节点）
+        private CaictNodePreference _pref = new CaictNodePreference();
+        private CaictNodeSelection _lastSelection;
+        private bool _pickerOpen;
+        private bool _pickerLoading;
+        private string _pickerError = "";
+        private int _pickerGen;
+        private CaictNodeSelection _pickerSelection;
+
         private static Color Ink { get { return GlassUi.Ink; } }
         private static Color Muted { get { return Color.FromArgb(255, 71, 85, 105); } }
         private static Color SoftInk { get { return Color.FromArgb(255, 30, 41, 59); } }
@@ -72,6 +81,30 @@ namespace PeripheralBattery
         private RectangleF CloseRect { get { return new RectangleF(W - 60f, 18f, 38f, 38f); } }
         private RectangleF StartRect { get { return new RectangleF(W - 24f - 152f, H - 62f, 152f, 40f); } }
         private RectangleF CopyRect { get { return new RectangleF(W - 24f - 152f - 12f - 108f, H - 62f, 108f, 40f); } }
+        private RectangleF NodeButtonRect { get { return new RectangleF(24f + (W - 48f) - 18f - 88f, 448f, 88f, 26f); } }
+        private RectangleF DoneNodeRect { get { return new RectangleF(42f + 190f, 446f, (W - 48f) - 36f - 190f, 30f); } }
+        private RectangleF PickerPanelRect { get { return new RectangleF(24f, 56f, W - 48f, H - 88f); } }
+        private RectangleF PickerCloseRect { get { RectangleF p = PickerPanelRect; return new RectangleF(p.Right - 46f, p.Y + 12f, 32f, 32f); } }
+
+        private RectangleF PickerRowRect(int index)
+        {
+            RectangleF p = PickerPanelRect;
+            float top = p.Y + 64f;
+            if (index <= 0) return new RectangleF(p.X + 14f, top, p.Width - 28f, 40f);
+            return new RectangleF(p.X + 14f, top + 44f + (index - 1) * 44f, p.Width - 28f, 40f);
+        }
+
+        private int PickerRowAt(PointF pt)
+        {
+            if (_pickerLoading) return -1;
+            if (PickerRowRect(0).Contains(pt)) return 0;
+            int cnt = _pickerSelection != null && _pickerSelection.Candidates != null ? Math.Min(8, _pickerSelection.Candidates.Count) : 0;
+            for (int i = 0; i < cnt; i++)
+            {
+                if (PickerRowRect(i + 1).Contains(pt)) return i + 1;
+            }
+            return -1;
+        }
 
         public NetSpeedForm()
         {
@@ -87,6 +120,7 @@ namespace PeripheralBattery
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             try { Icon = IconPainter.CreateAppIcon(); } catch { }
             try { _wall = GlassUi.LoadBackdropBlur(96, 92); } catch { _wall = null; }
+            try { _pref = CaictNodeCatalog.LoadPreference(); } catch { _pref = new CaictNodePreference(); }
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 100;
@@ -134,6 +168,7 @@ namespace PeripheralBattery
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            _pickerGen++;
             try { if (_engine != null) _engine.Cancel(); } catch { }
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
@@ -145,9 +180,17 @@ namespace PeripheralBattery
         private string HitAt(Point p)
         {
             PointF pt = new PointF(p.X, p.Y);
+            if (_pickerOpen)
+            {
+                if (PickerCloseRect.Contains(pt)) return "pickerclose";
+                int row = PickerRowAt(pt);
+                return row >= 0 ? "pick:" + row : "";
+            }
             if (CloseRect.Contains(pt)) return "close";
             if (CopyRect.Contains(pt) && _done && _result != null) return "copy";
             if (StartRect.Contains(pt)) return "start";
+            if (!_running && !_done && NodeButtonRect.Contains(pt)) return "nodebtn";
+            if (!_running && _done && _result != null && DoneNodeRect.Contains(pt)) return "nodebtn";
             return "";
         }
 
@@ -155,8 +198,14 @@ namespace PeripheralBattery
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            PointF pt = new PointF(e.X, e.Y);
+            if (_pickerOpen && !PickerPanelRect.Contains(pt) && !PickerCloseRect.Contains(pt))
+            {
+                CloseNodePicker();
+                return;
+            }
             string k = HitAt(e.Location);
-            if (k.Length == 0 && e.Y <= 76f)
+            if (!_pickerOpen && k.Length == 0 && e.Y <= 76f)
             {
                 _dragging = true;
                 Point sp = Cursor.Position;
@@ -208,15 +257,161 @@ namespace PeripheralBattery
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (_pickerOpen)
+            {
+                if (e.KeyCode == Keys.Escape) { e.Handled = true; CloseNodePicker(); }
+                else if (e.KeyCode == Keys.Enter) { e.Handled = true; }
+                return;
+            }
             if (e.KeyCode == Keys.Escape) { e.Handled = true; Close(); }
             else if (e.KeyCode == Keys.Enter) { e.Handled = true; HandleHit("start"); }
         }
 
         private void HandleHit(string key)
         {
+            if (key == "pickerclose") { CloseNodePicker(); return; }
+            if (key.StartsWith("pick:", StringComparison.Ordinal))
+            {
+                int row;
+                if (int.TryParse(key.Substring(5), out row)) SelectPickerRow(row);
+                return;
+            }
+            if (key == "nodebtn") { OpenNodePicker(); return; }
             if (key == "close") { Close(); return; }
             if (key == "start") { if (_running) StopTest(); else StartTest(); return; }
             if (key == "copy") CopyResult();
+        }
+
+        // ------------------------------------------------------------------ 官方节点选择面板
+
+        private void OpenNodePicker()
+        {
+            if (_running) return;
+            _pickerOpen = true;
+            _pickerError = "";
+            _hoverKey = "";
+            _pressedKey = "";
+            if (_lastSelection != null && _lastSelection.Candidates != null && _lastSelection.Candidates.Count > 0
+                && (DateTime.Now - _lastSelection.ProbedAt).TotalMinutes < 5)
+            {
+                _pickerSelection = _lastSelection;
+                _pickerLoading = false;
+                Invalidate();
+                return;
+            }
+            _pickerSelection = null;
+            _pickerLoading = true;
+            Invalidate();
+            StartPickerProbe();
+        }
+
+        private void CloseNodePicker()
+        {
+            _pickerOpen = false;
+            _pickerLoading = false;
+            _pickerError = "";
+            _hoverKey = "";
+            _pressedKey = "";
+            _pickerGen++;
+            Invalidate();
+        }
+
+        private void StartPickerProbe()
+        {
+            int gen = ++_pickerGen;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                CaictNodeSelection sel = null;
+                string err = "";
+                try { sel = CaictNodeCatalog.ResolveAndProbe(new CaictNodePreference(), null, delegate() { return false; }); }
+                catch (Exception ex) { err = ex.Message; }
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (gen != _pickerGen) return;
+                        _pickerLoading = false;
+                        if (sel != null && sel.Candidates != null && sel.Candidates.Count > 0)
+                        {
+                            _pickerSelection = sel;
+                            _lastSelection = sel;
+                            _pickerError = "";
+                        }
+                        else
+                        {
+                            _pickerError = err.Length > 0 ? err : "节点探测失败，请检查网络后重试";
+                        }
+                        Invalidate();
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void ResetResultForNewNode()
+        {
+            if (_running) return;
+            _done = false;
+            _result = null;
+            _error = "";
+            _idleStatus = "";
+            _snap = new SpeedTestSnapshot();
+            _downPts.Clear();
+            _upPts.Clear();
+        }
+
+        private void SelectPickerRow(int row)
+        {
+            if (row == 0)
+            {
+                _pref = new CaictNodePreference();
+                TrySavePreference();
+                ResetResultForNewNode();
+                CloseNodePicker();
+                return;
+            }
+            if (_pickerSelection == null || _pickerSelection.Candidates == null) return;
+            int idx = row - 1;
+            if (idx < 0 || idx >= _pickerSelection.Candidates.Count) return;
+            CaictNode node = _pickerSelection.Candidates[idx];
+            CaictNodePreference p = new CaictNodePreference();
+            p.Mode = "manual";
+            p.Host = node.Host;
+            p.Port = node.Port;
+            p.Name = node.DisplayName;
+            p.Province = node.Province;
+            p.City = node.City;
+            p.Oper = node.Oper;
+            _pref = p;
+            TrySavePreference();
+            ResetResultForNewNode();
+            CloseNodePicker();
+        }
+
+        private void TrySavePreference()
+        {
+            try { CaictNodeCatalog.SavePreference(_pref); } catch { }
+        }
+
+        private string CurrentNodeSummary()
+        {
+            if (_running)
+            {
+                if (_snap != null && !string.IsNullOrEmpty(_snap.NodeName))
+                    return _snap.NodeName + (string.IsNullOrEmpty(_snap.NodeLocation) ? "" : " · " + _snap.NodeLocation);
+                if (_snap != null && _snap.Phase == "selecting") return "正在按本机线路优选信通院官方节点…";
+            }
+            if (_pref != null && _pref.IsManual)
+            {
+                CaictNode n = _pref.ToNode();
+                return n.DisplayName + (n.RegionText.Length > 0 ? " · " + n.RegionText : "") + "（手动指定）";
+            }
+            if (!_running && _done && _result != null && !string.IsNullOrEmpty(_result.NodeName))
+                return _result.NodeName + (string.IsNullOrEmpty(_result.NodeLocation) ? "" : " · " + _result.NodeLocation);
+            if (_lastSelection != null && _lastSelection.Best != null)
+                return _lastSelection.Best.DisplayName + (_lastSelection.Best.RegionText.Length > 0 ? " · " + _lastSelection.Best.RegionText : "");
+            return "自动选择（本机线路匹配 + 延迟优选）";
         }
 
         private void StartTest()
@@ -236,6 +431,9 @@ namespace PeripheralBattery
             _upPts.Clear();
             _phaseSw.Reset();
             Invalidate();
+            CaictNodePreference runPref = new CaictNodePreference();
+            try { runPref = CaictNodeCatalog.LoadPreference(); } catch { }
+            _pref = runPref;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 SpeedTestResult result = null;
@@ -243,7 +441,7 @@ namespace PeripheralBattery
                 bool cancelled = false;
                 try
                 {
-                    result = engine.Run(delegate(SpeedTestSnapshot s)
+                    result = engine.Run(runPref, runPref.IsManual ? null : _lastSelection, delegate(SpeedTestSnapshot s)
                     {
                         if (IsDisposed || !IsHandleCreated) return;
                         try
@@ -283,6 +481,8 @@ namespace PeripheralBattery
                         }
                         _result = result;
                         _done = true;
+                        if (result.NodeAuto && engine.LastSelection != null && engine.LastSelection.Candidates != null && engine.LastSelection.Candidates.Count > 0)
+                            _lastSelection = engine.LastSelection;
                         _snap.Phase = "done";
                         _snap.Status = "测速完成";
                         _snap.Progress = 100;
@@ -334,7 +534,7 @@ namespace PeripheralBattery
                 SpeedTestResult r = _result;
                 string up = r.UploadFailed ? "不可用（" + r.UploadNote + "）" : r.UploadMbps.ToString("0.00") + " Mbps";
                 string text = "掌外网络测速结果\r\n"
-                    + "测速节点：" + r.Server + "\r\n"
+                    + "测速节点：" + r.Server + (r.NodeIp.Length > 0 ? "（" + r.NodeIp + ":" + r.NodePort + "）" : "") + (r.NodeAuto ? " · 自动优选" : " · 手动指定") + "\r\n"
                     + "下载速度：" + r.DownloadMbps.ToString("0.00") + " Mbps\r\n"
                     + "上传速度：" + up + "\r\n"
                     + "延迟：" + r.PingMs.ToString("0.0") + " ms（最小 " + r.MinPingMs.ToString("0.0") + " / 最大 " + r.MaxPingMs.ToString("0.0") + "）\r\n"
@@ -397,6 +597,7 @@ namespace PeripheralBattery
             DrawChartCard(g);
             DrawInfoCard(g);
             DrawButtons(g);
+            if (_pickerOpen) DrawNodePicker(g);
         }
 
         private void DrawHeader(Graphics g)
@@ -416,7 +617,7 @@ namespace PeripheralBattery
                 using (SolidBrush dot = new SolidBrush(Color.White)) g.FillEllipse(dot, cx - 3f, cy - 3f, 6f, 6f);
             }
             DrawEllipsis(g, "网络测速", _fTitle, Ink, new RectangleF(82f, 14f, W - 160f, 28f), StringAlignment.Near);
-            DrawEllipsis(g, "掌外自研多线程测速引擎 · 下载 / 上传 / 延迟 / 抖动 / 实时曲线", _fSub, Muted, new RectangleF(83f, 44f, W - 158f, 20f), StringAlignment.Near);
+            DrawEllipsis(g, "掌外自研多线程测速引擎 · 信通院官方节点 · 下载 / 上传 / 延迟 / 实时曲线", _fSub, Muted, new RectangleF(83f, 44f, W - 158f, 20f), StringAlignment.Near);
 
             bool hov = _hoverKey == "close" || _pressedKey == "close";
             RectangleF cr = CloseRect;
@@ -437,6 +638,7 @@ namespace PeripheralBattery
             labelColor = AccentDeep;
             if (_running)
             {
+                if (_snap.Phase == "selecting") { labelColor = Color.FromArgb(255, 67, 56, 202); return "选择节点中"; }
                 if (_snap.Phase == "latency") { labelColor = Color.FromArgb(255, 14, 116, 144); return "延迟测试中"; }
                 if (_snap.Phase == "download") { labelColor = AccentDeep; return "下载测速中"; }
                 if (_snap.Phase == "upload") { labelColor = Color.FromArgb(255, 180, 83, 9); return "上传测速中"; }
@@ -472,7 +674,11 @@ namespace PeripheralBattery
             if (_running)
             {
                 big = _snap.CurrentMbps;
-                caption = _snap.Phase == "upload" ? "当前上传速度" : (_snap.Phase == "download" ? "当前下载速度" : "等待延迟测试完成");
+                if (_snap.Phase == "upload") caption = "当前上传速度";
+                else if (_snap.Phase == "download") caption = "当前下载速度";
+                else if (_snap.Phase == "latency") caption = "正在测量 TCP 握手延迟";
+                else if (_snap.Phase == "selecting") caption = "正在选择信通院官方节点";
+                else caption = "正在准备测速";
             }
             else if (_done && _result != null)
             {
@@ -575,14 +781,18 @@ namespace PeripheralBattery
             {
                 for (int i = 0; i <= 4; i++)
                 {
-                    g.DrawString((i * 2) + "s", _fTiny, xb, new RectangleF(plot.Left + plot.Width * i / 4f - 16f, plot.Bottom + 4f, 32f, 14f), xf);
+                    double sec = i * 2.5;
+                    g.DrawString(sec.ToString("0.#") + "s", _fTiny, xb, new RectangleF(plot.Left + plot.Width * i / 4f - 18f, plot.Bottom + 4f, 36f, 14f), xf);
                 }
             }
 
             bool hasData = _downPts.Count >= 2 || _upPts.Count >= 2;
             if (!hasData)
             {
-                string hint = _running && _snap.Phase == "latency" ? "正在采样延迟与抖动，稍后开始下载测速…" : "点击下方「开始测速」，实时曲线会显示在这里";
+                string hint;
+                if (_running && _snap.Phase == "selecting") hint = "正在匹配附近的信通院官方测速节点并探测握手延迟…";
+                else if (_running && _snap.Phase == "latency") hint = "正在测量到官方节点的 TCP 握手延迟与抖动，稍后开始下载测速…";
+                else hint = "点击下方「开始测速」，实时曲线会显示在这里";
                 using (SolidBrush hb = new SolidBrush(Color.FromArgb(178, 71, 85, 105)))
                 using (StringFormat hf = CenterFormat(true))
                     g.DrawString(hint, _fBody, hb, plot, hf);
@@ -613,8 +823,8 @@ namespace PeripheralBattery
         private static void DrawCurve(Graphics g, RectangleF plot, List<CurvePoint> pts, Color color, double scale)
         {
             if (pts == null || pts.Count < 2) return;
-            // 只画最近 8.5 秒阶段数据，X 轴映射 0–8.5s；Y 轴与网格共用同一个 maxScale
-            double maxT = 8.6;
+            // 只画最近 10.2 秒阶段数据（含 2s 预热），X 轴映射 0–10.2s；Y 轴与网格共用同一个 maxScale
+            double maxT = 10.2;
             List<PointF> line = new List<PointF>();
             for (int i = 0; i < pts.Count; i++)
             {
@@ -654,6 +864,7 @@ namespace PeripheralBattery
             {
                 using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
                     g.DrawString("测速失败", _fH2, tb, new PointF(x, card.Y + 12f));
+                if (!_running) DrawNodeButton(g);
                 using (SolidBrush eb = new SolidBrush(SoftInk))
                 using (StringFormat sf = new StringFormat())
                 {
@@ -666,8 +877,9 @@ namespace PeripheralBattery
             {
                 using (SolidBrush gb = new SolidBrush(Color.FromArgb(255, 21, 128, 61)))
                     g.DrawString(_result.Grade, _fH2, gb, new PointF(x, card.Y + 11f));
-                DrawEllipsis(g, "测速节点：" + _result.Server + " · " + _result.FinishedAt.ToString("HH:mm:ss"), _fSmall, Muted,
-                    new RectangleF(x + 190f, card.Y + 12f, w - 190f, 22f), StringAlignment.Far);
+                bool nodeHover = _hoverKey == "nodebtn" || _pressedKey == "nodebtn";
+                DrawEllipsis(g, "测速节点：" + _result.Server + " · " + _result.FinishedAt.ToString("HH:mm:ss"), _fSmall, nodeHover ? AccentDeep : Muted,
+                    DoneNodeRect, StringAlignment.Far);
                 using (SolidBrush ab = new SolidBrush(SoftInk))
                 using (StringFormat sf = new StringFormat())
                 {
@@ -681,19 +893,161 @@ namespace PeripheralBattery
                 return;
             }
             using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString("关于掌外网络测速", _fH2, tb, new PointF(x, card.Y + 10f));
-            string line1 = "节点：Cloudflare 全球节点（HTTPS） · 8 路并发 · 1.8s 预热 + 8s 稳态窗口";
-            string line2 = "算法：先测延迟 / 抖动，再多流并发下载与上传；剔除建连慢启动和瞬时突发，结果取稳态平均。";
-            string line3 = "说明：测速会消耗较多流量，建议暂停下载与视频；不采集、不上传任何设备信息。";
+                g.DrawString("信通院官方测速节点", _fH2, tb, new PointF(x, card.Y + 10f));
+            if (!_running) DrawNodeButton(g);
+            string nodeLine = "当前节点：" + CurrentNodeSummary();
+            string line2 = _running
+                ? "正在测速，请保持网络空闲，不要同时下载或观看视频…"
+                : "算法：官方推荐 + 延迟优选 · 2s 预热 + 8s 稳态 · 250ms 采样 / 1s 滑动窗口";
+            string line3 = "说明：测速约消耗 1GB 级流量；仅使用信通院官方节点与官方测速协议，不上报结果。";
             using (SolidBrush b1 = new SolidBrush(SoftInk))
             using (SolidBrush b2 = new SolidBrush(Muted))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Trimming = StringTrimming.EllipsisCharacter;
-                g.DrawString(_running ? "正在测速，请保持网络空闲，不要同时下载或观看视频…" : line1, _fSmall, b1, new RectangleF(x, card.Y + 38f, w, 20f), sf);
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                g.DrawString(nodeLine, _fSmallB, b1, new RectangleF(x, card.Y + 38f, w, 20f), sf);
                 g.DrawString(line2, _fSmall, b2, new RectangleF(x, card.Y + 59f, w, 20f), sf);
                 g.DrawString(line3, _fSmall, b2, new RectangleF(x, card.Y + 80f, w, 20f), sf);
             }
+        }
+
+        private void DrawNodeButton(Graphics g)
+        {
+            RectangleF r = NodeButtonRect;
+            bool hover = _hoverKey == "nodebtn" || _pressedKey == "nodebtn";
+            using (GraphicsPath gp = GlassUi.Round(r, r.Height / 2f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(hover ? 238 : 188, 255, 255, 255)))
+                    g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(hover ? 185 : 125, AccentDeep), 1.1f))
+                    g.DrawPath(p, gp);
+            }
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush tb = new SolidBrush(AccentDeep))
+                g.DrawString("切换节点", _fSmallB, tb, r, sf);
+        }
+
+        private void DrawNodePicker(Graphics g)
+        {
+            RectangleF full = new RectangleF(0, 0, W, H);
+            using (SolidBrush veil = new SolidBrush(Color.FromArgb(118, 15, 23, 42)))
+                g.FillRectangle(veil, full);
+
+            RectangleF p = PickerPanelRect;
+            using (GraphicsPath panel = GlassUi.Round(p, 20f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(248, 248, 251, 255)))
+                    g.FillPath(b, panel);
+                using (Pen edge = new Pen(Color.FromArgb(190, 255, 255, 255), 1.4f))
+                    g.DrawPath(edge, panel);
+                using (Pen outline = new Pen(Color.FromArgb(70, Accent), 1f))
+                    g.DrawPath(outline, panel);
+            }
+
+            float x = p.X + 20f;
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("选择信通院官方节点", _fH2, tb, new PointF(x, p.Y + 14f));
+            CaictNodeSelection infoSel = _pickerSelection != null ? _pickerSelection : _lastSelection;
+            string sub;
+            if (_pickerLoading) sub = "正在识别本机线路并探测附近官方节点…";
+            else if (infoSel != null && !string.IsNullOrEmpty(infoSel.Ip))
+                sub = "本机 " + infoSel.Ip + " · " + infoSel.Province + " " + infoSel.City + " " + infoSel.Oper + " · 按实测 TCP 握手延迟排序";
+            else sub = "按本机线路匹配 + TCP 握手延迟优选，仅显示可达的官方节点";
+            DrawEllipsis(g, sub, _fSmall, Muted, new RectangleF(x, p.Y + 40f, p.Width - 78f, 20f), StringAlignment.Near);
+
+            // 关闭按钮
+            RectangleF cr = PickerCloseRect;
+            bool closeHover = _hoverKey == "pickerclose" || _pressedKey == "pickerclose";
+            using (GraphicsPath cp = GlassUi.Round(cr, cr.Width / 2f))
+            using (SolidBrush cb = new SolidBrush(Color.FromArgb(closeHover ? 230 : 180, 226, 232, 240)))
+                g.FillPath(cb, cp);
+            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.8f))
+            {
+                xp.StartCap = LineCap.Round; xp.EndCap = LineCap.Round;
+                float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
+                g.DrawLine(xp, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
+                g.DrawLine(xp, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
+            }
+
+            if (_pickerLoading)
+            {
+                RectangleF titleBox = new RectangleF(p.X + 30f, p.Y + 206f, p.Width - 60f, 34f);
+                using (SolidBrush b = new SolidBrush(SoftInk))
+                using (StringFormat sf = CenterFormat(true))
+                    g.DrawString("正在探测附近信通院官方节点延迟…", _fH2, b, titleBox, sf);
+                using (SolidBrush b2 = new SolidBrush(Muted))
+                using (StringFormat sf2 = CenterFormat(true))
+                    g.DrawString("首次打开约需 1–2 秒；只用信通院官方接口识别线路与匹配节点，不会扫描全网。", _fSmall, b2,
+                        new RectangleF(p.X + 46f, p.Y + 250f, p.Width - 92f, 24f), sf2);
+                return;
+            }
+
+            // 自动选择行
+            DrawPickerRow(g, 0, null, true, _pref == null || !_pref.IsManual);
+
+            int cnt = _pickerSelection != null && _pickerSelection.Candidates != null ? Math.Min(8, _pickerSelection.Candidates.Count) : 0;
+            for (int i = 0; i < cnt; i++)
+            {
+                CaictNode n = _pickerSelection.Candidates[i];
+                bool selected = _pref != null && _pref.IsManual
+                    && string.Equals(_pref.Host, n.Host, StringComparison.OrdinalIgnoreCase) && _pref.Port == n.Port;
+                DrawPickerRow(g, i + 1, n, false, selected);
+            }
+
+            if (_pickerError.Length > 0 && cnt == 0)
+            {
+                using (SolidBrush eb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisWord })
+                    g.DrawString("节点探测失败：" + _pickerError + "。可检查网络后重新打开本面板。", _fBody, eb,
+                        new RectangleF(p.X + 28f, p.Y + 130f, p.Width - 56f, 80f), sf);
+            }
+            using (SolidBrush fb = new SolidBrush(Muted))
+            using (StringFormat sf = CenterFormat(true))
+                g.DrawString("仅显示附近延迟最低的官方节点（最多 8 个） · 点击即可切换，Esc 返回", _fTiny, fb,
+                    new RectangleF(p.X + 16f, p.Bottom - 32f, p.Width - 32f, 20f), sf);
+        }
+
+        private void DrawPickerRow(Graphics g, int rowIndex, CaictNode node, bool autoRow, bool selected)
+        {
+            RectangleF r = PickerRowRect(rowIndex);
+            string key = "pick:" + rowIndex;
+            bool hover = _hoverKey == key;
+            bool pressed = _pressedKey == key;
+            if (pressed) r = new RectangleF(r.X, r.Y + 1f, r.Width, r.Height - 1f);
+            using (GraphicsPath gp = GlassUi.Round(r, 12f))
+            {
+                Color bg = selected ? Color.FromArgb(58, Accent) : (hover ? Color.FromArgb(34, Accent) : Color.FromArgb(150, 255, 255, 255));
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                using (Pen pen = new Pen(Color.FromArgb(selected ? 175 : (hover ? 120 : 55), selected || hover ? Accent : Color.FromArgb(100, 116, 139)), selected ? 1.3f : 1f))
+                    g.DrawPath(pen, gp);
+            }
+            float x = r.X + 14f;
+            if (selected)
+            {
+                using (SolidBrush dot = new SolidBrush(Accent)) g.FillEllipse(dot, x - 5f, r.Y + 16f, 7f, 7f);
+                x += 5f;
+            }
+            if (autoRow)
+            {
+                using (SolidBrush tb = new SolidBrush(Ink))
+                    g.DrawString("自动选择（官方推荐 · 本机同运营商优先）", _fSmallB, tb, new PointF(x, r.Y + 5f));
+                DrawEllipsis(g, "优先本省本机同运营商，其次附近同运营商 / 本省节点，同档取握手延迟最低的可达节点", _fTiny, Muted,
+                    new RectangleF(x, r.Y + 23f, r.Width - 100f, 15f), StringAlignment.Near);
+                if (selected)
+                    DrawEllipsis(g, "当前使用", _fTiny, AccentDeep, new RectangleF(r.Right - 84f, r.Y + 12f, 72f, 16f), StringAlignment.Far);
+                return;
+            }
+            if (node == null) return;
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString(node.DisplayName, _fSmallB, tb, new PointF(x, r.Y + 5f));
+            DrawEllipsis(g, node.RegionText, _fTiny, Muted, new RectangleF(x, r.Y + 23f, r.Width - 100f, 15f), StringAlignment.Near);
+            Color pingColor;
+            if (node.PingMs <= 20) pingColor = Color.FromArgb(255, 21, 128, 61);
+            else if (node.PingMs <= 50) pingColor = AccentDeep;
+            else pingColor = Color.FromArgb(255, 180, 83, 9);
+            string pingText = node.PingMs >= 0 ? node.PingMs + " ms" : "--";
+            DrawEllipsis(g, pingText, _fSmallB, pingColor, new RectangleF(r.Right - 86f, r.Y + 8f, 74f, 22f), StringAlignment.Far);
         }
 
         private void DrawButtons(Graphics g)
@@ -715,7 +1069,7 @@ namespace PeripheralBattery
                 DrawPillButton(g, cb, _copied ? "已复制结果" : "复制结果", Color.FromArgb(240, 255, 255, 255), Color.FromArgb(230, 255, 255, 255), copyHover, _pressedKey == "copy", false);
             }
             using (SolidBrush hint = new SolidBrush(Muted))
-                g.DrawString("测速节点：Cloudflare 全球节点（HTTPS）", _fSmall, hint, new PointF(26f, H - 50f));
+                g.DrawString("测速节点：中国信通院 · 全球网测官方节点", _fSmall, hint, new PointF(26f, H - 50f));
             using (SolidBrush hint2 = new SolidBrush(Color.FromArgb(185, 71, 85, 105)))
                 g.DrawString("Esc 关闭 · 回车开始/停止", _fTiny, hint2, new PointF(26f, H - 28f));
         }

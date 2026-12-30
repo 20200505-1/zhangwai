@@ -37,7 +37,7 @@ namespace PeripheralBattery
     /// </summary>
     public static class AppUpdateService
     {
-        public const string CurrentVersion = "v1.0.7";
+        public const string CurrentVersion = "v1.0.8";
         public const string AppDisplayName = "掌外 ZhangwaiHub";
         public const string WebsiteUrl = "https://20200505-1.github.io/zhangwai/";
         public const string GitHubUrl = "https://github.com/20200505-1/zhangwai";

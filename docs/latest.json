@@ -1,18 +1,18 @@
 {
   "name": "掌外 ZhangwaiHub",
-  "version": "1.0.7",
-  "tag": "v1.0.7",
+  "version": "1.0.8",
+  "tag": "v1.0.8",
   "publishedAt": "2026-12-30",
   "platform": "Windows 10/11 x64",
   "license": "GPL-3.0-only",
   "website": "https://20200505-1.github.io/zhangwai/",
   "github": "https://github.com/20200505-1/zhangwai",
   "gitee": "https://gitee.com/MrZhaoik/zhangwai",
-  "releaseNotes": "https://github.com/20200505-1/zhangwai/releases/tag/v1.0.7",
+  "releaseNotes": "https://github.com/20200505-1/zhangwai/releases/tag/v1.0.8",
   "downloads": {
-    "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.7/ZhangwaiHub-v1.0.7.zip",
-    "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.7/ZhangwaiHub-v1.0.7.zip"
+    "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.8/ZhangwaiHub-v1.0.8.zip",
+    "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.8/ZhangwaiHub-v1.0.8.zip"
   },
-  "file": "ZhangwaiHub-v1.0.7.zip",
-  "sha256": "2b396658fd4954e16f383850ca9556b5584a9c6c5a13dd705d99267f900b7b5f"
+  "file": "ZhangwaiHub-v1.0.8.zip",
+  "sha256": "ec3f6823b6f8dfa09e5077261b7bdefa909009f915a91f2cce74b6449b841298"
 }

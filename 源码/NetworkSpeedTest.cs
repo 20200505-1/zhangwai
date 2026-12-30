@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 namespace PeripheralBattery
@@ -10,7 +14,7 @@ namespace PeripheralBattery
     /// <summary>测速过程中的实时快照（后台线程回调，界面层自行切回 UI 线程）。</summary>
     public sealed class SpeedTestSnapshot
     {
-        public string Phase = "idle";       // idle / latency / download / upload / done
+        public string Phase = "idle";       // idle / selecting / latency / download / upload / done
         public string Status = "";
         public double CurrentMbps;          // 当前阶段实时速度
         public double DownloadMbps;
@@ -18,6 +22,9 @@ namespace PeripheralBattery
         public double PingMs;
         public double JitterMs;
         public double Progress;             // 0-100
+        public string NodeName = "";
+        public string NodeLocation = "";
+        public int NodeLatencyMs = -1;
     }
 
     /// <summary>一次完整测速的结果。</summary>
@@ -32,6 +39,12 @@ namespace PeripheralBattery
         public double MaxPingMs;
         public double LossPercent;
         public string Server = NetworkSpeedTestEngine.ServerName;
+        public string NodeName = "";
+        public string NodeLocation = "";
+        public string NodeOper = "";
+        public string NodeIp = "";
+        public int NodePort;
+        public bool NodeAuto = true;
         public string Grade = "";
         public string Advice = "";
         public string UploadNote = "";
@@ -39,80 +52,111 @@ namespace PeripheralBattery
     }
 
     /// <summary>
-    /// 掌外自研网络测速引擎（纯 C#，无第三方库、无外部进程）：
-    ///   · 延迟阶段：同一条 HTTPS 长连接上采集 16 次首字节延迟，剔除 2 次预热，统计最小/平均/抖动/失败率；
-    ///   · 下载阶段：8 路并发 HTTPS 流式读取，1.8s 预热（计入连接/TLS 缓冲，不计入结果），之后 8s 稳态窗口取平均吞吐；
-    ///   · 上传阶段：8 路并发流式 POST（随机数据、不落盘、不缓存），同样预热后 8s 稳态窗口取平均吞吐；
-    ///   · 全程用滑动窗口输出实时速度，最终值取剔除预热后的整段平均，避免瞬时突发虚高。
-    /// 测速请求直接连接测速节点（绕过系统代理），不会上传任何设备信息或本地数据。
+    /// 掌外自研网络测速引擎（纯 C#，无第三方库、无外部进程），接入中国信通院「全球网测」官方节点：
+    ///   · 选点：调用官方 getIpLocSP.php 识别本机出口，再通过 mobilematch_many.php 获取官方推荐节点，
+    ///           对候选节点并发做 TCP 握手延迟探测，自动选延迟最低的可达节点；也支持手动指定官方节点；
+    ///   · 延迟：对节点做 1 次预热 + 8 次 TCP 握手采样，统计最小/平均/抖动/失败率；
+    ///   · 下行：8 路并发连接官方 1G 测速文件，2s 预热后 8s 稳态窗口，250ms 采样 + 1s 滑动窗口；
+    ///   · 上行：4 路并发 multipart 流式上传（随机数据、不落盘），同样 2s 预热 + 8s 稳态窗口；
+    ///   · 结束：统一释放节点会话，全程不上报任何设备信息或本地数据。
     /// </summary>
     public sealed class NetworkSpeedTestEngine
     {
-        public const string ServerName = "Cloudflare 全球节点（HTTPS）";
-        private const string LatencyUrl = "https://speed.cloudflare.com/__down?bytes=0";
-        private const string DownloadUrl = "https://speed.cloudflare.com/__down?bytes=52428800";
-        private const string UploadUrl = "https://speed.cloudflare.com/__up";
-        private const int Connections = 8;
-        private const int WarmupMs = 1800;
+        public const string ServerName = CaictNodeCatalog.OfficialLabel;
+        private const int DownloadConnections = 8;
+        private const int UploadConnections = 4;
+        private const int WarmupMs = 2000;
         private const int MeasureMs = 8000;
-        private const int LatencySamples = 16;
+        private const int LatencySamples = 8;
+        private const int Bandwidth = 200;
+        private const string AppName = "globalspeed";
+        private const string Pkg = CaictNodeCatalog.PackageName;
+        private const string Salt = "12345555";
+        private const string Boundary = "00content0boundary00";
+        private const string DownloadUa = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.60 Safari/537.36";
+        private const string UploadUa = "Dalvik/1.6.0 (Linux; U; Android 4.2.2; GT-I9505 Build/JDQ39)";
+
+        private static readonly object ImeiLock = new object();
+        private static string _imei;
+        private static byte[] _uploadBlock;
 
         private volatile bool _cancel;
         private volatile bool _phaseStop;
-        private readonly object _reqLock = new object();
-        private readonly List<HttpWebRequest> _active = new List<HttpWebRequest>();
-        private Action<SpeedTestSnapshot> _onProgress;
+        private volatile Transfer _currentTransfer;
+        private volatile CaictNodeSelection _lastSelection;
+        private string _nodeName = "";
+        private string _nodeLocation = "";
+        private int _nodeLatency = -1;
+
+        public CaictNodeSelection LastSelection { get { return _lastSelection; } }
 
         public void Cancel()
         {
             _cancel = true;
             _phaseStop = true;
-            AbortActive();
+            Transfer tr = _currentTransfer;
+            if (tr != null) { try { tr.Shutdown(); } catch { } }
         }
 
-        private static double ReadLong(long[] box)
+        private static string Md5Hex(string s)
         {
-            return (double)Interlocked.CompareExchange(ref box[0], 0L, 0L);
-        }
-
-        private static string VersionTag()
-        {
-            try { return AppUpdateService.CurrentVersion.TrimStart('v', 'V'); } catch { return "1.0"; }
-        }
-
-        private static HttpWebRequest CreateRequest(string url)
-        {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
-            req.Proxy = null;
-            req.KeepAlive = true;
-            req.Timeout = 15000;
-            req.ReadWriteTimeout = 15000;
-            req.AllowAutoRedirect = true;
-            req.UserAgent = "ZhangwaiHub/" + VersionTag() + " NetworkSpeedTest";
-            req.Headers["Cache-Control"] = "no-cache";
-            try { req.ServicePoint.Expect100Continue = false; } catch { }
-            return req;
-        }
-
-        private void Track(HttpWebRequest req)
-        {
-            lock (_reqLock) { _active.Add(req); }
-        }
-
-        private void Untrack(HttpWebRequest req)
-        {
-            lock (_reqLock) { _active.Remove(req); }
-        }
-
-        private void AbortActive()
-        {
-            HttpWebRequest[] arr;
-            lock (_reqLock) { arr = _active.ToArray(); }
-            for (int i = 0; i < arr.Length; i++)
+            using (MD5 md5 = MD5.Create())
             {
-                try { arr[i].Abort(); } catch { }
+                byte[] h = md5.ComputeHash(Encoding.UTF8.GetBytes(s));
+                StringBuilder sb = new StringBuilder(h.Length * 2);
+                for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
             }
+        }
+
+        private static long UnixNow()
+        {
+            return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        }
+
+        private static string HostHeader(string host)
+        {
+            return host.IndexOf(':') >= 0 && !host.StartsWith("[") ? "[" + host + "]" : host;
+        }
+
+        private static string LoadImei()
+        {
+            lock (ImeiLock)
+            {
+                if (_imei != null) return _imei;
+                string path = Path.Combine(AppPaths.DataDir, "caict-device-id");
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        string v = File.ReadAllText(path, Encoding.UTF8).Trim().ToUpperInvariant();
+                        if (IsValidImei(v)) { _imei = v; return _imei; }
+                    }
+                }
+                catch { }
+                string seed = Guid.NewGuid().ToString("N") + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                string id = "TS" + Md5Hex(seed).Substring(0, 16).ToUpperInvariant();
+                _imei = id;
+                try
+                {
+                    Directory.CreateDirectory(AppPaths.DataDir);
+                    File.WriteAllText(path, id, new UTF8Encoding(false));
+                }
+                catch { }
+                return _imei;
+            }
+        }
+
+        private static bool IsValidImei(string v)
+        {
+            if (string.IsNullOrEmpty(v) || v.Length != 18 || !v.StartsWith("TS", StringComparison.OrdinalIgnoreCase)) return false;
+            for (int i = 2; i < v.Length; i++)
+            {
+                char c = v[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
         }
 
         private void Emit(Action<SpeedTestSnapshot> cb, string phase, string status, double cur, double dl, double ul, double ping, double jitter, double progress)
@@ -129,86 +173,394 @@ namespace PeripheralBattery
                 s.PingMs = ping;
                 s.JitterMs = jitter;
                 s.Progress = progress;
+                s.NodeName = _nodeName;
+                s.NodeLocation = _nodeLocation;
+                s.NodeLatencyMs = _nodeLatency;
                 cb(s);
             }
             catch { }
         }
 
-        /// <summary>执行一次完整测速；被取消时返回 null。</summary>
-        public SpeedTestResult Run(Action<SpeedTestSnapshot> onProgress)
+        private void SetNode(CaictNode node)
+        {
+            if (node == null) return;
+            _nodeName = node.DisplayName;
+            _nodeLocation = node.RegionText;
+            _nodeLatency = node.PingMs;
+        }
+
+        /// <summary>执行一次完整测速；pref 为空或自动模式时自动优选官方节点；被取消时返回 null。</summary>
+        public SpeedTestResult Run(CaictNodePreference pref, Action<SpeedTestSnapshot> onProgress)
+        {
+            return Run(pref, null, onProgress);
+        }
+
+        /// <summary>
+        /// 执行一次完整测速。auto 模式下若 cachedSelection 是 90 秒内刚探测过的结果，直接复用，
+        /// 避免短时间重复对官方节点批量建连；会话被拒时仍会按顺序尝试下一个候选节点。
+        /// </summary>
+        public SpeedTestResult Run(CaictNodePreference pref, CaictNodeSelection cachedSelection, Action<SpeedTestSnapshot> onProgress)
         {
             _cancel = false;
             _phaseStop = false;
-            _onProgress = onProgress;
+            _nodeName = "";
+            _nodeLocation = "";
+            _nodeLatency = -1;
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
-            try { ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 64); } catch { }
-            try { ServicePointManager.Expect100Continue = false; } catch { }
 
-            Emit(onProgress, "latency", "正在测量延迟与抖动…", 0, 0, 0, 0, 0, 3);
-            double ping, jitter, minPing, maxPing, loss;
-            MeasureLatency(onProgress, out ping, out jitter, out minPing, out maxPing, out loss);
-            if (_cancel) return null;
-
-            double dl = RunTransfer(false, onProgress, ping, jitter, 15, 55, "正在测试下载速度…");
-            if (_cancel) return null;
-
-            double ul = 0;
-            bool uploadFailed = false;
-            string uploadNote = "";
-            try
+            bool manual = pref != null && pref.IsManual;
+            CaictNodeSelection sel = null;
+            if (!manual && cachedSelection != null && cachedSelection.Candidates != null && cachedSelection.Candidates.Count > 0)
             {
-                ul = RunTransfer(true, onProgress, ping, jitter, 55, 95, "正在测试上传速度…");
+                double age = (DateTime.Now - cachedSelection.ProbedAt).TotalSeconds;
+                if (age >= -5 && age <= 90)
+                {
+                    sel = new CaictNodeSelection();
+                    for (int i = 0; i < cachedSelection.Candidates.Count; i++) sel.Candidates.Add(cachedSelection.Candidates[i].Clone());
+                    sel.Ip = cachedSelection.Ip;
+                    sel.Province = cachedSelection.Province;
+                    sel.City = cachedSelection.City;
+                    sel.Oper = cachedSelection.Oper;
+                    sel.Source = cachedSelection.Source;
+                    sel.Note = cachedSelection.Note;
+                    sel.FromOfficialMatch = cachedSelection.FromOfficialMatch;
+                    sel.ProbedAt = cachedSelection.ProbedAt;
+                    Emit(onProgress, "selecting", "复用刚刚优选的信通院官方节点…", 0, 0, 0, 0, 0, 3.0);
+                }
             }
-            catch (Exception ex)
+            if (sel == null)
+            {
+                Emit(onProgress, "selecting", "正在加载中国信通院官方测速节点…", 0, 0, 0, 0, 0, 1.0);
+                sel = CaictNodeCatalog.ResolveAndProbe(pref, delegate(string msg)
+                {
+                    if (!_cancel) Emit(onProgress, "selecting", msg, 0, 0, 0, 0, 0, 3.0);
+                }, delegate() { return _cancel; });
+            }
+            if (_cancel) return null;
+            _lastSelection = sel;
+            if (sel == null || sel.Candidates == null || sel.Candidates.Count == 0)
+                throw new Exception("没有可用的中国信通院官方测速节点，请稍后重试");
+
+            string uuid = null;
+            CaictNode chosen = null;
+            string lastErr = "";
+            int maxTry = manual ? 1 : Math.Min(6, sel.Candidates.Count);
+            double ping = 0, jitter = 0, minPing = 0, maxPing = 0, loss = 0;
+            for (int i = 0; i < maxTry; i++)
             {
                 if (_cancel) return null;
-                uploadFailed = true;
-                uploadNote = ex.Message;
-                Emit(onProgress, "upload", "上传测速不可用：" + ex.Message, 0, dl, 0, ping, jitter, 95);
-                Thread.Sleep(180);
+                CaictNode cand = sel.Candidates[i];
+                SetNode(cand);
+                Emit(onProgress, "selecting", "正在连接 " + cand.DisplayName + " 并申请测速会话…", 0, 0, 0, 0, 0, 4.5 + i * 0.3);
+                string err;
+                string u = TryOpenSession(cand, out err);
+                if (u == null)
+                {
+                    lastErr = "[" + cand.DisplayName + "] " + (err ?? "节点拒绝会话");
+                    continue;
+                }
+                Emit(onProgress, "latency", "正在测量 " + cand.DisplayName + " 的 TCP 握手延迟与抖动…", 0, 0, 0, 0, 0, 6.0);
+                double p, j, mi, ma, lo;
+                try
+                {
+                    MeasureLatency(cand, onProgress, out p, out j, out mi, out ma, out lo);
+                }
+                catch (Exception ex)
+                {
+                    CloseSession(cand, u);
+                    if (_cancel) return null;
+                    lastErr = "[" + cand.DisplayName + "] " + ex.Message;
+                    continue;
+                }
+                if (_cancel) { CloseSession(cand, u); return null; }
+                // 自动模式下，若候选节点延迟明显异常且还有后续候选，直接换下一个，避免带着坏节点进入下载/上传
+                bool badLatency = !manual && (p > 120.0 || lo >= 25.0) && i + 1 < maxTry;
+                if (badLatency)
+                {
+                    CloseSession(cand, u);
+                    lastErr = "[" + cand.DisplayName + "] 握手延迟异常（平均 " + p.ToString("0") + " ms，失败率 " + lo.ToString("0") + "%）";
+                    continue;
+                }
+                chosen = cand;
+                uuid = u;
+                ping = p; jitter = j; minPing = mi; maxPing = ma; loss = lo;
+                break;
             }
-            if (_cancel) return null;
+            if (uuid == null)
+            {
+                throw new Exception("信通院官方节点暂时无法完成测速：" + (lastErr.Length > 0 ? lastErr : "节点拒绝") + "，请稍后重试或切换节点");
+            }
 
-            SpeedTestResult r = new SpeedTestResult();
-            r.DownloadMbps = dl;
-            r.UploadMbps = ul;
-            r.UploadFailed = uploadFailed;
-            r.UploadNote = uploadNote;
-            r.PingMs = ping;
-            r.JitterMs = jitter;
-            r.MinPingMs = minPing;
-            r.MaxPingMs = maxPing;
-            r.LossPercent = loss;
-            r.FinishedAt = DateTime.Now;
-            r.Grade = GradeOf(dl, ul, ping, uploadFailed);
-            r.Advice = AdviceOf(dl, ul, ping, jitter, uploadFailed);
-            Emit(onProgress, "done", "测速完成", 0, dl, ul, ping, jitter, 100);
-            return r;
+            try
+            {
+                SetNode(chosen);
+                double dl;
+                try
+                {
+                    dl = RunTransfer(false, chosen, uuid, onProgress, ping, jitter, 12.0, 53.0, "正在测试下载速度…", 0);
+                }
+                catch (Exception ex)
+                {
+                    if (_cancel) return null;
+                    throw new Exception("下载测速失败：" + ex.Message);
+                }
+                if (_cancel) return null;
+
+                double ul = 0;
+                bool uploadFailed = false;
+                string uploadNote = "";
+                try
+                {
+                    ul = RunTransfer(true, chosen, uuid, onProgress, ping, jitter, 53.0, 94.0, "正在测试上传速度…", dl);
+                }
+                catch (Exception ex)
+                {
+                    if (_cancel) return null;
+                    uploadFailed = true;
+                    uploadNote = ex.Message;
+                    Emit(onProgress, "upload", "上传测速不可用：" + ex.Message, 0, dl, 0, ping, jitter, 94.0);
+                    Thread.Sleep(180);
+                }
+                if (_cancel) return null;
+
+                SpeedTestResult r = new SpeedTestResult();
+                r.DownloadMbps = dl;
+                r.UploadMbps = ul;
+                r.UploadFailed = uploadFailed;
+                r.UploadNote = uploadNote;
+                r.PingMs = ping;
+                r.JitterMs = jitter;
+                r.MinPingMs = minPing;
+                r.MaxPingMs = maxPing;
+                r.LossPercent = loss;
+                r.NodeName = chosen.DisplayName;
+                r.NodeLocation = chosen.RegionText;
+                r.NodeOper = chosen.Oper;
+                r.NodeIp = chosen.Host;
+                r.NodePort = chosen.Port;
+                r.NodeAuto = !manual;
+                r.Server = chosen.DisplayName + (chosen.RegionText.Length > 0 ? " · " + chosen.RegionText : "");
+                r.FinishedAt = DateTime.Now;
+                r.Grade = GradeOf(dl, ul, ping, uploadFailed);
+                r.Advice = AdviceOf(dl, ul, ping, jitter, uploadFailed);
+                Emit(onProgress, "done", "测速完成", 0, dl, ul, ping, jitter, 100.0);
+                return r;
+            }
+            finally
+            {
+                if (uuid != null && chosen != null) CloseSession(chosen, uuid);
+            }
         }
 
-        private void MeasureLatency(Action<SpeedTestSnapshot> cb, out double ping, out double jitter, out double minPing, out double maxPing, out double loss)
+        // ------------------------------------------------------------------ 节点 HTTP 控制协议（明文 HTTP/1.1）
+
+        private static TcpClient ConnectTcp(string host, int port, int timeoutMs)
+        {
+            TcpClient c = new TcpClient();
+            try
+            {
+                IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
+                {
+                    try { c.Close(); } catch { }
+                    return null;
+                }
+                c.EndConnect(ar);
+                return c;
+            }
+            catch
+            {
+                try { c.Close(); } catch { }
+                return null;
+            }
+        }
+
+        private static int FindHeaderEnd(byte[] data, int len)
+        {
+            for (int i = 0; i + 3 < len; i++)
+            {
+                if (data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10) return i;
+            }
+            return -1;
+        }
+
+        private static byte[] ExtractHttpBody(byte[] data, int len)
+        {
+            int he = FindHeaderEnd(data, len);
+            if (he < 0) return new byte[0];
+            string headers = Encoding.ASCII.GetString(data, 0, he);
+            int bodyStart = he + 4;
+            bool chunked = headers.ToLowerInvariant().IndexOf("transfer-encoding: chunked", StringComparison.Ordinal) >= 0;
+            int contentLength = -1;
+            string[] lines = headers.Split(new string[] { "\r\n" }, StringSplitOptions.None);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].ToLowerInvariant().StartsWith("content-length:"))
+                {
+                    int.TryParse(lines[i].Substring(lines[i].IndexOf(':') + 1).Trim(), out contentLength);
+                }
+            }
+            if (!chunked)
+            {
+                int take = contentLength >= 0 ? Math.Min(contentLength, len - bodyStart) : len - bodyStart;
+                if (take < 0) take = 0;
+                byte[] body = new byte[take];
+                Array.Copy(data, bodyStart, body, 0, take);
+                return body;
+            }
+            using (MemoryStream ms = new MemoryStream())
+            {
+                int pos = bodyStart;
+                while (pos < len)
+                {
+                    int lineEnd = -1;
+                    for (int i = pos; i + 1 < len; i++)
+                    {
+                        if (data[i] == 13 && data[i + 1] == 10) { lineEnd = i; break; }
+                    }
+                    if (lineEnd < 0) break;
+                    string sizeLine = Encoding.ASCII.GetString(data, pos, lineEnd - pos);
+                    int semi = sizeLine.IndexOf(';');
+                    if (semi >= 0) sizeLine = sizeLine.Substring(0, semi);
+                    int size;
+                    try { size = int.Parse(sizeLine.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture); }
+                    catch { break; }
+                    pos = lineEnd + 2;
+                    if (size == 0) break;
+                    int avail = Math.Min(size, len - pos);
+                    if (avail > 0) ms.Write(data, pos, avail);
+                    pos += size + 2;
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static string HttpRawText(string host, int port, string request, int timeoutMs)
+        {
+            TcpClient c = ConnectTcp(host, port, timeoutMs);
+            if (c == null) throw new Exception("连接超时");
+            try
+            {
+                c.NoDelay = true;
+                c.ReceiveTimeout = timeoutMs;
+                c.SendTimeout = timeoutMs;
+                NetworkStream ns = c.GetStream();
+                byte[] req = Encoding.ASCII.GetBytes(request);
+                ns.Write(req, 0, req.Length);
+                byte[] buf = new byte[16384];
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    while (ms.Length < 65536)
+                    {
+                        int n;
+                        try { n = ns.Read(buf, 0, buf.Length); }
+                        catch (IOException) { break; }
+                        catch (SocketException) { break; }
+                        if (n <= 0) break;
+                        ms.Write(buf, 0, n);
+                    }
+                    byte[] all = ms.ToArray();
+                    byte[] body = ExtractHttpBody(all, all.Length);
+                    return Encoding.UTF8.GetString(body);
+                }
+            }
+            finally
+            {
+                try { c.Close(); } catch { }
+            }
+        }
+
+        private static string OpenSession(CaictNode node, bool withToken, out string err)
+        {
+            err = "";
+            string imei = LoadImei();
+            long ts = UnixNow();
+            string token = "";
+            if (withToken)
+            {
+                string h1 = Md5Hex("model=Android&imei=" + imei);
+                string h2 = Md5Hex("stime=" + ts.ToString(CultureInfo.InvariantCulture) + "&band=" + Bandwidth.ToString(CultureInfo.InvariantCulture) + "&rand=" + Salt);
+                token = Md5Hex(h1 + h2);
+            }
+            string path = "/speed/dovalid?key=&flag=true&bandwidth=" + Bandwidth.ToString(CultureInfo.InvariantCulture)
+                + "&model=Android&imei=" + imei
+                + "&time=" + ts.ToString(CultureInfo.InvariantCulture)
+                + "&app=" + AppName + "&token=" + token + "&pkg=" + Pkg;
+            string req = "GET " + path + " HTTP/1.1\r\n"
+                + "Accept: */*\r\nConnection: close\r\n"
+                + "User-Agent: " + DownloadUa + "\r\n"
+                + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n";
+            string body;
+            try { body = HttpRawText(node.Host, node.Port, req, 4500); }
+            catch (Exception ex)
+            {
+                err = "连接节点失败：" + ex.Message;
+                return null;
+            }
+            body = (body ?? "").Trim();
+            if (body.Length > 2 && body[0] == '1')
+            {
+                int i = 1;
+                while (i < body.Length && (body[i] == '-' || body[i] == '|' || body[i] == ' ' || body[i] == ',')) i++;
+                int st = i;
+                while (i < body.Length && !char.IsWhiteSpace(body[i])) i++;
+                if (i > st)
+                {
+                    string uuid = body.Substring(st, i - st).Trim();
+                    if (uuid.Length >= 8) return uuid;
+                }
+            }
+            if (body.Length == 0) body = "(空响应)";
+            err = "节点拒绝会话：" + body.Substring(0, Math.Min(body.Length, 60));
+            return null;
+        }
+
+        private static string TryOpenSession(CaictNode node, out string err)
+        {
+            string e1;
+            string uuid = OpenSession(node, true, out e1);
+            if (uuid != null) { err = ""; return uuid; }
+            // 与官方客户端一致的兼容退路：带 token 被拒时用空 token 再试一次
+            if (e1 != null && e1.IndexOf("拒绝", StringComparison.Ordinal) >= 0)
+            {
+                string e2;
+                string uuid2 = OpenSession(node, false, out e2);
+                if (uuid2 != null) { err = ""; return uuid2; }
+                err = e2 ?? e1;
+                return null;
+            }
+            err = e1;
+            return null;
+        }
+
+        private static void CloseSession(CaictNode node, string uuid)
+        {
+            if (node == null || string.IsNullOrEmpty(uuid)) return;
+            string req = "POST /speed/dovalid?key=" + uuid + " HTTP/1.1\r\n"
+                + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                + "Connection: close\r\nContent-Length: 0\r\n\r\n";
+            try { HttpRawText(node.Host, node.Port, req, 2500); } catch { }
+        }
+
+        // ------------------------------------------------------------------ 延迟
+
+        private void MeasureLatency(CaictNode node, Action<SpeedTestSnapshot> cb, out double ping, out double jitter, out double minPing, out double maxPing, out double loss)
         {
             ping = jitter = minPing = maxPing = loss = 0;
-            // 2 次预热，建立并复用 HTTPS 长连接（不统计）
-            for (int i = 0; i < 2 && !_cancel; i++)
-            {
-                try { LatencyOnce(); } catch { }
-            }
+            // 1 次预热
+            try { CaictNodeCatalog.TcpConnectMs(node.Host, node.Port, 1200); } catch { }
             List<double> vals = new List<double>();
             int fails = 0;
             for (int i = 0; i < LatencySamples && !_cancel; i++)
             {
-                try
-                {
-                    double ms = LatencyOnce();
-                    if (ms > 0 && ms < 10000) vals.Add(ms); else fails++;
-                }
-                catch { fails++; }
-                Emit(cb, "latency", "正在测量延迟与抖动…（" + (i + 1) + "/" + LatencySamples + "）", 0, 0, 0, vals.Count > 0 ? Avg(vals) : 0, 0, 3 + 12.0 * (i + 1) / LatencySamples);
-                if (i < LatencySamples - 1 && !_cancel) Thread.Sleep(35);
+                double ms = CaictNodeCatalog.TcpConnectMs(node.Host, node.Port, 1200);
+                if (ms > 0 && ms < 5000) vals.Add(ms); else fails++;
+                double cur = vals.Count > 0 ? Avg(vals) : 0;
+                Emit(cb, "latency", "正在测量 TCP 握手延迟…（" + (i + 1) + "/" + LatencySamples + "）", 0, 0, 0, cur, 0, 6.0 + 6.0 * (i + 1) / LatencySamples);
+                if (i + 1 < LatencySamples && !_cancel) Thread.Sleep(35);
             }
             if (_cancel) return;
-            loss = fails * 100.0 / (LatencySamples + 2);
+            loss = fails * 100.0 / (LatencySamples + 1);
             if (vals.Count == 0) throw new Exception("无法连接测速节点，请检查网络或稍后重试");
             double sum = 0, min = double.MaxValue, max = 0;
             for (int i = 0; i < vals.Count; i++)
@@ -220,187 +572,285 @@ namespace PeripheralBattery
             ping = sum / vals.Count;
             minPing = min;
             maxPing = max;
-            double jsum = 0; int jn = 0;
+            double jsum = 0;
+            int jn = 0;
             for (int i = 1; i < vals.Count; i++) { jsum += Math.Abs(vals[i] - vals[i - 1]); jn++; }
             jitter = jn > 0 ? jsum / jn : 0;
-            Emit(cb, "latency", "延迟测试完成", 0, 0, 0, ping, jitter, 15);
+            Emit(cb, "latency", "延迟测试完成", 0, 0, 0, ping, jitter, 12.0);
         }
 
-        private double LatencyOnce()
+        // ------------------------------------------------------------------ 上下行传输
+
+        private sealed class Transfer
         {
-            string url = LatencyUrl + "&r=" + Guid.NewGuid().ToString("N");
-            HttpWebRequest req = CreateRequest(url);
-            req.Method = "GET";
-            req.Timeout = 5000;
-            req.ReadWriteTimeout = 5000;
-            Track(req);
+            public long[] Counts;
+            private readonly object _lock = new object();
+            private readonly List<TcpClient> _clients = new List<TcpClient>();
+            private volatile bool _stop;
+
+            public Transfer(int n)
+            {
+                Counts = new long[n];
+            }
+
+            public bool Stopped { get { return _stop; } }
+
+            public long Total()
+            {
+                long s = 0;
+                for (int i = 0; i < Counts.Length; i++) s += Interlocked.Read(ref Counts[i]);
+                return s;
+            }
+
+            public bool Register(TcpClient c)
+            {
+                lock (_lock)
+                {
+                    if (_stop)
+                    {
+                        try { c.Close(); } catch { }
+                        return false;
+                    }
+                    _clients.Add(c);
+                    return true;
+                }
+            }
+
+            public void Unregister(TcpClient c)
+            {
+                lock (_lock) { _clients.Remove(c); }
+            }
+
+            public void Shutdown()
+            {
+                TcpClient[] arr;
+                lock (_lock)
+                {
+                    if (_stop) return;
+                    _stop = true;
+                    arr = _clients.ToArray();
+                    _clients.Clear();
+                }
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    try { arr[i].Client.LingerState = new LingerOption(true, 0); } catch { }
+                    try { arr[i].Close(); } catch { }
+                }
+            }
+        }
+
+        private static byte[] UploadBlock()
+        {
+            if (_uploadBlock != null) return _uploadBlock;
+            byte[] b = new byte[256 * 1024];
             try
             {
-                Stopwatch sw = Stopwatch.StartNew();
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                {
-                    sw.Stop();
-                    try
-                    {
-                        using (Stream s = resp.GetResponseStream())
-                        {
-                            if (s != null) { byte[] buf = new byte[64]; s.Read(buf, 0, buf.Length); }
-                        }
-                    }
-                    catch { }
-                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode >= 400) throw new Exception("HTTP " + (int)resp.StatusCode);
-                }
-                return sw.Elapsed.TotalMilliseconds;
-            }
-            finally { Untrack(req); }
-        }
-
-        private double RunTransfer(bool upload, Action<SpeedTestSnapshot> cb, double ping, double jitter, double progFrom, double progTo, string status)
-        {
-            _phaseStop = false;
-            long[] counter = new long[1];
-            int[] errors = new int[1];
-            Thread[] threads = new Thread[Connections];
-            long seed = DateTime.UtcNow.Ticks;
-            for (int i = 0; i < Connections; i++)
-            {
-                int idx = i;
-                threads[i] = new Thread(delegate()
-                {
-                    if (upload) UploadWorker(idx, seed + idx * 7919, counter, errors);
-                    else DownloadWorker(idx, seed + idx * 7919, counter, errors);
-                });
-                threads[i].IsBackground = true;
-                threads[i].Start();
-            }
-            // 预热：等待连接建立与 TCP/TLS 缓冲稳定，同时让慢启动结束
-            Stopwatch warm = Stopwatch.StartNew();
-            while (warm.ElapsedMilliseconds < WarmupMs && !_cancel)
-            {
-                Thread.Sleep(60);
-            }
-            if (_cancel) { StopTransfer(threads); return 0; }
-
-            long baseBytes = (long)ReadLong(counter);
-            Stopwatch sw = Stopwatch.StartNew();
-            List<long> tms = new List<long>();
-            List<long> bts = new List<long>();
-            double dl = 0, ul = 0;
-            double avg = 0, inst = 0;
-            while (sw.ElapsedMilliseconds < MeasureMs && !_cancel)
-            {
-                Thread.Sleep(180);
-                long el = sw.ElapsedMilliseconds;
-                if (el <= 0) el = 1;
-                long nowBytes = (long)ReadLong(counter) - baseBytes;
-                if (nowBytes < 0) nowBytes = 0;
-                avg = nowBytes * 8.0 / 1000000.0 / (el / 1000.0);
-                tms.Add(el); bts.Add(nowBytes);
-                int j = 0;
-                while (j < tms.Count - 1 && el - tms[j] > 2200) j++;
-                long dt = el - tms[j];
-                long db = nowBytes - bts[j];
-                inst = dt > 120 ? db * 8.0 / 1000000.0 / (dt / 1000.0) : avg;
-                if (upload) ul = avg; else dl = avg;
-                double prog = progFrom + (progTo - progFrom) * Math.Min(1.0, (double)el / MeasureMs);
-                Emit(cb, upload ? "upload" : "download", upload ? status + "  " + inst.ToString("0.0") + " Mbps" : status + "  " + inst.ToString("0.0") + " Mbps",
-                    inst, dl, ul, ping, jitter, prog);
-            }
-            if (_cancel) { StopTransfer(threads); return 0; }
-
-            long elapsed = sw.ElapsedMilliseconds;
-            if (elapsed <= 0) elapsed = 1;
-            long finalBytes = (long)ReadLong(counter) - baseBytes;
-            if (finalBytes < 0) finalBytes = 0;
-            double finalMbps = finalBytes * 8.0 / 1000000.0 / (elapsed / 1000.0);
-            StopTransfer(threads);
-            if (finalBytes <= 0)
-                throw new Exception(upload ? "上传测速没有收到有效数据" : "下载测速没有收到有效数据");
-            if (upload) ul = finalMbps; else dl = finalMbps;
-            Emit(cb, upload ? "upload" : "download", upload ? "上传测试完成" : "下载测试完成", finalMbps, dl, ul, ping, jitter, progTo);
-            return finalMbps;
-        }
-
-        private void StopTransfer(Thread[] threads)
-        {
-            _phaseStop = true;
-            AbortActive();
-            for (int i = 0; i < threads.Length; i++)
-            {
-                try { if (threads[i] != null && threads[i].IsAlive) threads[i].Join(500); } catch { }
-            }
-        }
-
-        private void DownloadWorker(int idx, long seed, long[] counter, int[] errors)
-        {
-            // 单次请求 50MB（节点上限），下完立即续下一个请求，保证高速网络下测速窗口内持续有数据
-            for (int round = 0; round < 400 && !_phaseStop && !_cancel; round++)
-            {
-                HttpWebRequest req = null;
-                try
-                {
-                    string sep = DownloadUrl.IndexOf('?') >= 0 ? "&" : "?";
-                    string url = DownloadUrl + sep + "r=" + seed.ToString("x") + "_" + idx + "_" + round;
-                    req = CreateRequest(url);
-                    req.Method = "GET";
-                    req.AllowReadStreamBuffering = false;
-                    req.Timeout = 15000;
-                    req.ReadWriteTimeout = 15000;
-                    Track(req);
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                    using (Stream s = resp.GetResponseStream())
-                    {
-                        if (s == null) return;
-                        byte[] buf = new byte[65536];
-                        while (!_phaseStop && !_cancel)
-                        {
-                            int n = s.Read(buf, 0, buf.Length);
-                            if (n <= 0) break;
-                            Interlocked.Add(ref counter[0], n);
-                        }
-                    }
-                }
-                catch
-                {
-                    if (!_phaseStop && !_cancel) { Interlocked.Increment(ref errors[0]); return; }
-                }
-                finally { if (req != null) Untrack(req); }
-            }
-        }
-
-        private void UploadWorker(int idx, long seed, long[] counter, int[] errors)
-        {
-            HttpWebRequest req = null;
-            try
-            {
-                string sep = UploadUrl.IndexOf('?') >= 0 ? "&" : "?";
-                string url = UploadUrl + sep + "r=" + seed.ToString("x") + "_" + idx;
-                req = CreateRequest(url);
-                req.Method = "POST";
-                req.SendChunked = true;
-                req.AllowWriteStreamBuffering = false;
-                req.ContentType = "application/octet-stream";
-                req.Timeout = 15000;
-                req.ReadWriteTimeout = 15000;
-                try { req.ServicePoint.Expect100Continue = false; } catch { }
-                Track(req);
-                byte[] buf = new byte[65536];
-                Random rnd = new Random((int)(seed & 0x7fffffff));
-                rnd.NextBytes(buf);
-                using (Stream s = req.GetRequestStream())
-                {
-                    while (!_phaseStop && !_cancel)
-                    {
-                        s.Write(buf, 0, buf.Length);
-                        Interlocked.Add(ref counter[0], buf.Length);
-                    }
-                }
+                using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(b);
             }
             catch
             {
-                if (!_phaseStop && !_cancel) Interlocked.Increment(ref errors[0]);
+                Random rnd = new Random(Environment.TickCount);
+                rnd.NextBytes(b);
             }
-            finally { if (req != null) Untrack(req); }
+            _uploadBlock = b;
+            return b;
+        }
+
+        private double RunTransfer(bool upload, CaictNode node, string uuid, Action<SpeedTestSnapshot> cb, double ping, double jitter, double progFrom, double progTo, string status, double keepDownload)
+        {
+            _phaseStop = false;
+            Transfer tr = new Transfer(upload ? UploadConnections : DownloadConnections);
+            _currentTransfer = tr;
+            try
+            {
+                long seed = DateTime.UtcNow.Ticks;
+                int nThreads = upload ? UploadConnections : DownloadConnections;
+                for (int i = 0; i < nThreads; i++)
+                {
+                    int idx = i;
+                    Thread th = new Thread(delegate()
+                    {
+                        if (upload) UploadWorker(tr, idx, node, uuid, seed + idx * 7919);
+                        else DownloadWorker(tr, idx, node, uuid, seed + idx * 7919);
+                    });
+                    th.IsBackground = true;
+                    th.Start();
+                }
+
+                Stopwatch sw = Stopwatch.StartNew();
+                List<long> ht = new List<long>();
+                List<long> hb = new List<long>();
+                ht.Add(0);
+                hb.Add(0);
+                long steadyStartT = -1, steadyStartB = 0, steadyEndT = 0, steadyEndB = 0;
+                long totalMs = WarmupMs + MeasureMs;
+                long nextSample = 250;
+                double lastInst = 0;
+                while (!_cancel)
+                {
+                    long now = sw.ElapsedMilliseconds;
+                    long wait = nextSample - now;
+                    if (wait > 0)
+                    {
+                        if (wait > 25) wait = 25;
+                        Thread.Sleep((int)wait);
+                        continue;
+                    }
+                    long t = sw.ElapsedMilliseconds;
+                    nextSample += 250;
+                    long total = tr.Total();
+                    ht.Add(t);
+                    hb.Add(total);
+                    long cutoff = t - 1000;
+                    int j = 0;
+                    while (j + 1 < ht.Count && ht[j + 1] <= cutoff) j++;
+                    long dt = t - ht[j];
+                    long db = total - hb[j];
+                    double inst;
+                    if (dt >= 120)
+                    {
+                        double span = Math.Max(dt, 200) / 1000.0;
+                        inst = db * 8.0 / span / 1e6;
+                    }
+                    else if (t > 0)
+                    {
+                        inst = total * 8.0 / (t / 1000.0) / 1e6;
+                    }
+                    else inst = 0;
+                    if (inst < 0) inst = 0;
+                    lastInst = inst;
+                    bool preheat = t < WarmupMs;
+                    if (!preheat)
+                    {
+                        if (steadyStartT < 0) { steadyStartT = t; steadyStartB = total; }
+                        steadyEndT = t;
+                        steadyEndB = total;
+                    }
+                    double frac = Math.Min(1.0, (double)t / totalMs);
+                    double prog = progFrom + (progTo - progFrom) * frac;
+                    Emit(cb, upload ? "upload" : "download", status + (preheat ? "（预热中）  " : "  ") + inst.ToString("0.0") + " Mbps",
+                        inst, upload ? keepDownload : inst, upload ? inst : 0, ping, jitter, prog);
+                    if (t >= totalMs) break;
+                }
+                if (_cancel)
+                {
+                    tr.Shutdown();
+                    return 0;
+                }
+                long steadyT = steadyEndT - steadyStartT;
+                long steadyB = steadyEndB - steadyStartB;
+                tr.Shutdown();
+                // 等待工作线程收尾（关闭 socket 后最多 600ms）
+                Thread.Sleep(80);
+                if (steadyStartT < 0 || steadyT <= 0)
+                    throw new Exception(upload ? "上传测速没有收到有效数据" : "下载测速没有收到有效数据");
+                double finalMbps = steadyB * 8.0 / 1e6 / (steadyT / 1000.0);
+                if (finalMbps <= 0.0001)
+                {
+                    finalMbps = lastInst;
+                }
+                if (finalMbps <= 0.0001)
+                    throw new Exception(upload ? "上传测速没有收到有效数据" : "下载测速没有收到有效数据");
+                Emit(cb, upload ? "upload" : "download", upload ? "上传测试完成" : "下载测试完成", finalMbps,
+                    upload ? keepDownload : finalMbps, upload ? finalMbps : 0, ping, jitter, progTo);
+                return finalMbps;
+            }
+            finally
+            {
+                _currentTransfer = null;
+                tr.Shutdown();
+            }
+        }
+
+        private void DownloadWorker(Transfer tr, int idx, CaictNode node, string uuid, long seed)
+        {
+            int round = 0;
+            while (!tr.Stopped && !_cancel && !_phaseStop && round < 16)
+            {
+                round++;
+                TcpClient c = null;
+                try
+                {
+                    c = ConnectTcp(node.Host, node.Port, 4000);
+                    if (c == null)
+                    {
+                        if (round <= 2 && !tr.Stopped) Thread.Sleep(60);
+                        continue;
+                    }
+                    c.NoDelay = true;
+                    c.ReceiveTimeout = 1500;
+                    c.SendTimeout = 3000;
+                    if (!tr.Register(c)) { c = null; break; }
+                    string req = "GET /speed/File(1G).dl?r=" + UnixNow().ToString(CultureInfo.InvariantCulture) + "&key=" + uuid + " HTTP/1.1\r\n"
+                        + "Accept: */*\r\nConnection: close\r\n"
+                        + "User-Agent: " + DownloadUa + "\r\n"
+                        + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n";
+                    byte[] rb = Encoding.ASCII.GetBytes(req);
+                    NetworkStream ns = c.GetStream();
+                    ns.Write(rb, 0, rb.Length);
+                    byte[] buf = new byte[128 * 1024];
+                    while (!tr.Stopped && !_cancel && !_phaseStop)
+                    {
+                        int n;
+                        try { n = ns.Read(buf, 0, buf.Length); }
+                        catch { break; }
+                        if (n <= 0) break;
+                        Interlocked.Add(ref tr.Counts[idx], n);
+                    }
+                    tr.Unregister(c);
+                    try { c.Close(); } catch { }
+                    c = null;
+                }
+                catch
+                {
+                    if (c != null) { tr.Unregister(c); try { c.Close(); } catch { } c = null; }
+                    if (!tr.Stopped && !_cancel && !_phaseStop) Thread.Sleep(40);
+                }
+            }
+        }
+
+        private void UploadWorker(Transfer tr, int idx, CaictNode node, string uuid, long seed)
+        {
+            TcpClient c = null;
+            try
+            {
+                c = ConnectTcp(node.Host, node.Port, 4000);
+                if (c == null) return;
+                c.NoDelay = true;
+                c.SendTimeout = 2500;
+                c.ReceiveTimeout = 2500;
+                if (!tr.Register(c)) { c = null; return; }
+                string head = "POST /speed/doAnalsLoad.do HTTP/1.1\r\n"
+                    + "Connection: close\r\nCache-Control: no-cache\r\nCharset: UTF-8\r\n"
+                    + "Key: " + uuid + "\r\n"
+                    + "Content-Type: multipart/form-data;boundary=" + Boundary + "\r\n"
+                    + "User-Agent: " + UploadUa + "\r\n"
+                    + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                    + "Accept-Encoding: gzip\r\nContent-Length: 900000000\r\n\r\n"
+                    + "--" + Boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"upload\";filename=\"SPEED_" + UnixNow().ToString(CultureInfo.InvariantCulture) + "\"\r\n\r\n";
+                byte[] hb = Encoding.ASCII.GetBytes(head);
+                NetworkStream ns = c.GetStream();
+                ns.Write(hb, 0, hb.Length);
+                byte[] block = UploadBlock();
+                long written = 0;
+                while (!tr.Stopped && !_cancel && !_phaseStop && written < 895000000L)
+                {
+                    ns.Write(block, 0, block.Length);
+                    written += block.Length;
+                    Interlocked.Add(ref tr.Counts[idx], block.Length);
+                    if (written >= 895000000L) break;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (c != null)
+                {
+                    tr.Unregister(c);
+                    try { c.Close(); } catch { }
+                }
+            }
         }
 
         private static double Avg(List<double> vals)
@@ -440,10 +890,10 @@ namespace PeripheralBattery
             else if (down >= 5) video = "可观看标清视频，高清可能缓冲";
             else video = "仅适合网页浏览与文字聊天";
             string latency;
-            if (ping <= 30 && jitter <= 12) latency = "延迟低且稳定，适合在线游戏、视频会议";
+            if (ping <= 30 && jitter <= 12) latency = "到官方节点延迟低且稳定，适合在线游戏、视频会议";
             else if (ping <= 60 && jitter <= 25) latency = "响应良好，日常游戏与视频会议可用";
-            else if (ping <= 100) latency = "到测速节点延迟略高，游戏可能感知卡顿，建议靠近路由器或用网线";
-            else latency = "到测速节点延迟偏高（节点较远或线路拥塞），视频/下载不受影响，游戏可换近区节点";
+            else if (ping <= 100) latency = "到官方节点延迟略高，游戏可能感知卡顿，建议靠近路由器或用网线";
+            else latency = "到官方节点延迟偏高，建议检查本机网络或切换到更近的官方节点";
             string uploadPart = uploadFailed ? "上传测速不可用（节点未返回数据）" :
                 (up >= 20 ? "上传可满足高清直播 / 网盘同步" : (up >= 5 ? "上传可满足日常会议与社交分享" : "上传带宽较窄，大文件上传会较慢"));
             return video + "；" + latency + "；" + uploadPart + "。";

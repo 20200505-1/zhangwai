@@ -94,6 +94,14 @@ if (-not (Test-Path -LiteralPath $applyScriptAsset)) {
 }
 $cscArgs += ('/resource:' + $applyScriptAsset + ',PeripheralBattery.apply-update.ps1')
 Write-Host ('已内嵌更新脚本：' + $applyScriptAsset)
+# 信通院「全球网测」官方节点表：内嵌到主程序，在线匹配接口不可用时仍可自动选点测速
+$caictNodesAsset = Join-Path $src 'caict-nodes.json'
+if (Test-Path -LiteralPath $caictNodesAsset) {
+    $cscArgs += ('/resource:' + $caictNodesAsset + ',PeripheralBattery.caict-nodes.json')
+    Write-Host ('已内嵌信通院官方节点表：' + $caictNodesAsset)
+} else {
+    throw '找不到信通院官方节点表 源码\caict-nodes.json'
+}
 # 任务栏透明引擎 DLL 内嵌到主程序：即使发布包解压不完整或 DLL 被杀毒软件隔离，也能在运行时自动还原。
 $taskbarDllAsset = Join-Path $src 'engine\ZweiTaskbarTap.dll'
 if (-not (Test-Path -LiteralPath $taskbarDllAsset)) {
