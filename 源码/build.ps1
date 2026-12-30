@@ -14,7 +14,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
 if (-not (Test-Path -LiteralPath $csc)) { throw '找不到 .NET Framework 4.x 的 csc.exe' }
 
 $fw = Split-Path -Parent $csc
-$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll') |
+$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Security.dll') |
     ForEach-Object { '/r:' + (Join-Path $fw $_) }
 # System.IO.Compression(.FileSystem) 在 GAC 中，不在 Framework 目录；供内置在线更新的 zip 校验/解压使用
 foreach ($zipRefName in @('System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll')) {
@@ -113,6 +113,29 @@ if (Test-Path -LiteralPath $taskbarDllAsset) {
 } else {
     throw '找不到任务栏引擎 ZweiTaskbarTap.dll（源码\engine\ZweiTaskbarTap.dll 或 掌外\engine\taskbar\ZweiTaskbarTap.dll）'
 }
+
+# 单文件版运行时资源包：把随包引擎、兼容驱动程序、插件仓库、已装插件与索引压缩为一个 zip 内嵌到主程序；
+# 用户只下载 掌外.exe 时，首次运行由 RuntimeBundle 自动释放，无需再下载整包或额外文件夹。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$bundleStage = Join-Path $src 'obj\runtime_bundle'
+if (Test-Path -LiteralPath $bundleStage) { Remove-Item -LiteralPath $bundleStage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $bundleStage | Out-Null
+foreach ($relDir in @('engine', 'CompatEngine', 'plugins-repo', 'plugins')) {
+    $fromDir = Join-Path $out $relDir
+    if (-not (Test-Path -LiteralPath $fromDir)) { throw ('单文件资源包缺少目录：' + $fromDir) }
+    Copy-Item -LiteralPath $fromDir -Destination (Join-Path $bundleStage $relDir) -Recurse -Force
+}
+foreach ($relFile in @('letmedrive-index.txt', 'compat-index-seed.txt', '使用说明.txt', '第三方开源声明.txt')) {
+    $fromFile = Join-Path $out $relFile
+    if (Test-Path -LiteralPath $fromFile) { Copy-Item -LiteralPath $fromFile -Destination (Join-Path $bundleStage $relFile) -Force }
+}
+$pluginCacheStage = Join-Path $bundleStage 'plugins\.cache'
+if (Test-Path -LiteralPath $pluginCacheStage) { Remove-Item -LiteralPath $pluginCacheStage -Recurse -Force }
+$runtimeZip = Join-Path $src 'obj\runtime.zip'
+if (Test-Path -LiteralPath $runtimeZip) { Remove-Item -LiteralPath $runtimeZip -Force }
+[System.IO.Compression.ZipFile]::CreateFromDirectory($bundleStage, $runtimeZip, [System.IO.Compression.CompressionLevel]::Optimal, $false, [System.Text.Encoding]::UTF8)
+$cscArgs += ('/resource:' + $runtimeZip + ',PeripheralBattery.runtime.zip')
+Write-Host ('已内嵌单文件运行时资源包：' + $runtimeZip + ' (' + [Math]::Round((Get-Item -LiteralPath $runtimeZip).Length / 1MB, 2) + ' MB)')
 $cscArgs += $refs
 $cscArgs += $files
 

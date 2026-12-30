@@ -123,6 +123,10 @@ namespace PeripheralBattery
         private string _lastAccentKey = "";
         // v18.51：当前场景文字配色、阴影与壁纸亮度缓存（透明/自定义背景下保证文字清晰）
         private bool _lightText;
+        // 关闭任务栏透明引擎时，内嵌任务栏歌词卡片改用贴合原生任务栏的无底单色样式，与任务栏电量条保持一致。
+        private bool _nativeTaskbarStyle;
+        private bool _nativeThemeLight;
+        private bool _nativeEmbeddedAuto;
         private bool _textShadow;
         private Color _textShadowColor = Color.Black;
         private int _textShadowAlpha = 160;
@@ -995,6 +999,8 @@ namespace PeripheralBattery
                 _marqueeStartTick = Environment.TickCount;
             }
 
+            UpdateNativeTaskbarState(cfg, mode);
+
             // 生成内容签名，避免暂停/空闲时无意义地反复刷新整张分层窗口
             string sig = BuildSignature(cfg, mode, view, X, Y, W, H);
             if (!force && sig == _lastSig && _hasLayout && Visible && _curX == X && _curY == Y && _curW == W && _curH == H)
@@ -1080,6 +1086,7 @@ namespace PeripheralBattery
                 .Append('|').Append(cfg.ColorMode ?? "").Append('|').Append(cfg.ColorHex ?? "").Append('|').Append(Accent.ToArgb()).Append('|')
                 .Append(cfg.BgMode ?? "").Append('|').Append(cfg.BgHex ?? "").Append('|').Append(cfg.BgOpacity).Append('|').Append(cfg.TextMode ?? "").Append('|')
                 .Append((int)Math.Round(EstimatedBackdropLuminance() * 12.0)).Append('|')
+                .Append(_nativeEmbeddedAuto ? "1" : "0").Append(_nativeThemeLight ? "1" : "0").Append('|')
                 .Append(x).Append(',').Append(y).Append(',').Append(w).Append(',').Append(h).Append('|');
             sb.Append(sn.HasSession ? '1' : '0').Append(sn.Playing ? '1' : '0').Append('|')
                 .Append(sn.Title ?? "").Append('|').Append(sn.Artist ?? "").Append('|').Append(sn.AppId ?? "").Append('|')
@@ -2239,8 +2246,54 @@ namespace PeripheralBattery
             return _barLum;
         }
 
+        private static bool IsSystemLightTaskbarTheme()
+        {
+            try
+            {
+                object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0);
+                return Convert.ToInt32(v) == 1;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 判断当前任务栏是否为未开启透明的原生外观；关闭透明引擎、引擎未连接或当前场景生效为 Normal 时都算原生任务栏。
+        /// 内嵌歌词卡片默认（液态玻璃+自动配色 / 透明+自动配色）会自动切换为原生无底单色样式，与任务栏电量条一致。
+        /// </summary>
+        private void UpdateNativeTaskbarState(TaskbarLyricsConfig cfg, string mode)
+        {
+            bool nativeActive = true;
+            try
+            {
+                TaskbarTransparencyConfig tb = _state != null && _state.Config != null ? _state.Config.TaskbarTransparency : null;
+                if (tb != null && tb.Enabled)
+                {
+                    TaskbarEngineSnapshot snap = TaskbarEngine.GetSnapshot(_state.Config);
+                    string eff = snap != null && snap.Attached ? (snap.Effective ?? "") : "";
+                    nativeActive = !(snap != null && snap.Attached && !string.IsNullOrEmpty(eff)
+                        && !string.Equals(eff, "normal", StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            catch { nativeActive = true; }
+            _nativeTaskbarStyle = mode == "embedded" && nativeActive;
+            _nativeThemeLight = IsSystemLightTaskbarTheme();
+            string bgMode = TaskbarLyricsConfig.NormalizeBgMode(cfg != null ? cfg.BgMode : "glass");
+            string tm = TaskbarLyricsConfig.NormalizeTextMode(cfg != null ? cfg.TextMode : "auto");
+            // 只在自动配色且用户未指定自定义背景色时接管，显式自定义样式继续按用户设置绘制。
+            _nativeEmbeddedAuto = _nativeTaskbarStyle && tm == "auto" && (bgMode == "glass" || bgMode == "transparent");
+        }
+
         private void PrepareCardVisual(TaskbarLyricsConfig cfg, string mode)
         {
+            if (_nativeEmbeddedAuto)
+            {
+                _lightText = !_nativeThemeLight;
+                _textShadow = false;
+                _textShadowColor = Color.Black;
+                _textShadowAlpha = 0;
+                _islandShadowBoost = 1f;
+                return;
+            }
             string styleNow = TaskbarLyricsConfig.NormalizeFloatStyle(cfg != null ? cfg.FloatStyle : "");
             if ((mode == "floating" && (styleNow == "bar" || styleNow == "capsule")) || mode == "dock" || mode == "immersive")
             {
@@ -2848,7 +2901,22 @@ namespace PeripheralBattery
             float radius = Math.Max(8f, Math.Min(H * 0.30f, 14f * s));
             float glassOp = GlassOpacityFactor(cfg);
             string bgMode = TaskbarLyricsConfig.NormalizeBgMode(cfg.BgMode);
-            if (bgMode == "glass")
+            bool nativeAuto = _nativeEmbeddedAuto;
+            if (nativeAuto)
+            {
+                // 原生任务栏模式：不画常驻玻璃/胶囊底，只保留极低透明度的命中底（保证空白区域也能点开播放器），
+                // 鼠标悬停时出现类似系统托盘的淡圆角高亮。
+                using (SolidBrush hit = new SolidBrush(Color.FromArgb(1, 0, 0, 0)))
+                    g.FillRectangle(hit, full);
+                if (_mouseIn)
+                {
+                    RectangleF hoverRect = new RectangleF(1f * s, 2f * s, Math.Max(1f, W - 2f * s), Math.Max(1f, H - 4f * s));
+                    using (GraphicsPath hp = GlassUi.Round(hoverRect, Math.Min(8f * s, hoverRect.Height / 2f)))
+                    using (SolidBrush hb = new SolidBrush(_lightText ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0)))
+                        g.FillPath(hb, hp);
+                }
+            }
+            else if (bgMode == "glass")
             {
                 // 任务栏内媒体卡片：干净的单层浅色磨砂底 + 一圈细描边；不透明度真正按设置 0–100% 生效
                 float op = Math.Max(0f, Math.Min(1f, glassOp));
@@ -2878,7 +2946,7 @@ namespace PeripheralBattery
             }
 
             // 左侧专辑主色柔光：仅液态玻璃模式叠加，透明/自定义背景保持用户设定
-            if (bgMode == "glass" && glassOp > 0.001f)
+            if (!nativeAuto && bgMode == "glass" && glassOp > 0.001f)
             {
                 float glowOp = glassOp;
                 GraphicsState gs0 = g.Save();
@@ -4402,6 +4470,7 @@ namespace PeripheralBattery
             float textRight = has ? bx - 7f * s : card.Right - pad;
             float tw = Math.Max(36f * s, textRight - x);
             bool playing = has && sn.Playing;
+            bool nativeAuto = _nativeEmbeddedAuto;
 
             if (interactive)
             {
@@ -4410,7 +4479,7 @@ namespace PeripheralBattery
                 else AddHit("open", new RectangleF(card.X, card.Y, card.Width, card.Height));
             }
 
-            if (has && _lightText)
+            if (has && _lightText && !nativeAuto)
             {
                 // 文字区柔和暗底：任务栏壁纸/图标从玻璃后透出时压住杂色，让浅色大字更清楚（不动整张卡的透明度）
                 float sx0 = x - 4f * s;
@@ -4428,20 +4497,32 @@ namespace PeripheralBattery
                 }
             }
 
-            Color cardTextStrong = FadeColor(CardStrong(), alpha);
-            Color cardTextSub = FadeColor(CardSub(), alpha);
+            Color cardTextStrong = nativeAuto
+                ? FadeColor(_lightText ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 26, 26, 26), alpha)
+                : FadeColor(CardStrong(), alpha);
+            Color cardTextSub = nativeAuto
+                ? FadeColor(_lightText ? Color.FromArgb(230, 235, 238, 244) : Color.FromArgb(205, 45, 45, 45), alpha)
+                : FadeColor(CardSub(), alpha);
+            int strongShadow = nativeAuto ? 0 : (int)(165 * alpha);
+            int subShadow = nativeAuto ? 0 : (int)(120 * alpha);
+            int auxShadow = nativeAuto ? 0 : (int)(130 * alpha);
             if (has)
             {
                 // 任务栏卡浅色字：唱过部分用明亮主题蓝（与未唱白字形成明显色差），未唱部分保持纯白清晰可读
-                Color cardPlayed = _lightText ? Color.FromArgb(255, 96, 170, 255) : CardPlayed();
-                Color cardRest = _lightText ? Color.FromArgb(255, 255, 255, 255) : CardSub();
-                Color cardPlayedEnd = Tint(cardPlayed, Color.White, 0.08f);
+                // 原生任务栏自动样式：浅色任务栏用深字+亮蓝已唱，深色任务栏用白字+ #60AAFF 已唱；均不加暗底/阴影。
+                Color cardPlayed = nativeAuto
+                    ? (_lightText ? Color.FromArgb(255, 96, 170, 255) : Color.FromArgb(255, 37, 110, 235))
+                    : (_lightText ? Color.FromArgb(255, 96, 170, 255) : CardPlayed());
+                Color cardRest = nativeAuto
+                    ? (_lightText ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 26, 26, 26))
+                    : (_lightText ? Color.FromArgb(255, 255, 255, 255) : CardSub());
+                Color cardPlayedEnd = Tint(cardPlayed, nativeAuto ? (_lightText ? Color.White : Color.FromArgb(26, 26, 26)) : Color.White, nativeAuto ? 0.06f : 0.08f);
                 if (cfg.ShowInfo)
                 {
                     string title = string.IsNullOrEmpty(sn.Title) ? "未知歌曲" : sn.Title;
                     string artist = string.IsNullOrEmpty(sn.Artist) ? "正在播放" : sn.Artist;
                     float titleW = DrawGdiCardText(g, title, _gdiCardTitle, cardTextStrong,
-                        new RectangleF(x, card.Y + 0.4f * s, tw, 22f * s), StringAlignment.Near, s, (int)(165 * alpha), true);
+                        new RectangleF(x, card.Y + 0.4f * s, tw, 22f * s), StringAlignment.Near, s, strongShadow, true);
                     // 第二行始终显示实时当前歌词并保留逐字填充；「翻译/下一句」开启时，翻译或下一句预览作为右上角辅助小字展示（不再顶掉当前句）
                     string lyricLine = (view.HasLine || view.IsIntro) ? (view.Text ?? "") : "";
                     string aux = cfg.ShowAux ? (view.Aux ?? "") : "";
@@ -4450,8 +4531,8 @@ namespace PeripheralBattery
                         float auxX = x + Math.Min(tw, titleW) + 9f * s;
                         float auxW = x + tw - auxX;
                         if (auxW >= 30f * s)
-                            DrawGdiCardText(g, aux, _gdiCardAux, FadeColor(Color.FromArgb(236, 198, 220, 252), alpha),
-                                new RectangleF(auxX, card.Y + 0.8f * s, auxW, 20f * s), StringAlignment.Far, s, (int)(130 * alpha), true);
+                            DrawGdiCardText(g, aux, _gdiCardAux, nativeAuto ? cardTextSub : FadeColor(Color.FromArgb(236, 198, 220, 252), alpha),
+                                new RectangleF(auxX, card.Y + 0.8f * s, auxW, 20f * s), StringAlignment.Far, s, auxShadow, true);
                     }
                     if (lyricLine.Length > 0 && (cfg.ShowAux || cfg.SimulateChar))
                     {
@@ -4460,12 +4541,13 @@ namespace PeripheralBattery
                         float prog = simOn ? Math.Max(0f, Math.Min(1f, view.Progress)) : 1f;
                         float scroll = simOn ? Math.Max(0f, Math.Min(1f, view.ScrollProgress)) : 0f;
                         DrawGdiCardLyricFill(g, second, _gdiCardLyric, new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), prog, scroll,
-                            FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s, _lightText);
+                            FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s,
+                            nativeAuto ? false : _lightText);
                     }
                     else
                     {
                         DrawGdiCardText(g, artist, _gdiCardLyric, cardTextSub,
-                            new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, (int)(120 * alpha), true);
+                            new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, subShadow, true);
                     }
                 }
                 else
@@ -4481,21 +4563,23 @@ namespace PeripheralBattery
                         if (aux.Length > 0)
                         {
                             DrawGdiCardLyricFill(g, lyricLine, _gdiCardLyric, new RectangleF(x, card.Y + 0.4f * s, tw, 22f * s), prog, scroll,
-                                FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s, _lightText);
+                                FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s,
+                                nativeAuto ? false : _lightText);
                             DrawGdiCardText(g, aux, _gdiCardLyric, cardTextSub,
-                                new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, (int)(120 * alpha), true);
+                                new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, subShadow, true);
                         }
                         else
                         {
                             DrawGdiCardLyricFill(g, lyricLine, _gdiCardLyric, new RectangleF(x, card.Y, tw, card.Height), prog, scroll,
-                                FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s, _lightText);
+                                FadeColor(cardPlayed, alpha), FadeColor(cardPlayedEnd, alpha), FadeColor(cardRest, alpha), StringAlignment.Near, s,
+                                nativeAuto ? false : _lightText);
                         }
                     }
                     else
                     {
                         string line = string.IsNullOrEmpty(view.StateText) ? "正在播放" : view.StateText;
                         DrawGdiCardText(g, line, _gdiCardLyric, cardTextSub,
-                            new RectangleF(x, card.Y, tw, card.Height), StringAlignment.Near, s, (int)(120 * alpha), true);
+                            new RectangleF(x, card.Y, tw, card.Height), StringAlignment.Near, s, subShadow, true);
                     }
                 }
                 if (has)
@@ -4510,11 +4594,17 @@ namespace PeripheralBattery
                         {
                             RectangleF bg = br;
                             if (pressed) bg.Inflate(-1.2f * s, -1.2f * s);
+                            Color hovCol = nativeAuto
+                                ? (_lightText ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0))
+                                : (_lightText ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42));
                             using (GraphicsPath hp = GlassUi.Round(bg, bg.Width * 0.42f))
-                            using (SolidBrush hb = new SolidBrush(FadeColor(_lightText ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42), alpha)))
+                            using (SolidBrush hb = new SolidBrush(FadeColor(hovCol, alpha)))
                                 g.FillPath(hb, hp);
                         }
-                        Color ic = FadeColor(_lightText ? Color.FromArgb(242, 255, 255, 255) : Color.FromArgb(hover ? 255 : 238, 15, 23, 42), alpha);
+                        Color iconBase = nativeAuto
+                            ? (_lightText ? Color.FromArgb(242, 255, 255, 255) : Color.FromArgb(hover ? 255 : 230, 26, 26, 26))
+                            : (_lightText ? Color.FromArgb(242, 255, 255, 255) : Color.FromArgb(hover ? 255 : 238, 15, 23, 42));
+                        Color ic = FadeColor(iconBase, alpha);
                         DrawMediaTransportIcon(g, br, i, playing, ic, s);
                         if (interactive)
                             AddHit(key, new RectangleF(br.X + 1f * s, card.Y + 2f * s, br.Width - 2f * s, card.Height - 4f * s));
@@ -4524,9 +4614,9 @@ namespace PeripheralBattery
             else
             {
                 DrawGdiCardText(g, "暂无播放", _gdiCardTitle, cardTextStrong,
-                    new RectangleF(x, card.Y + 0.4f * s, tw, 22f * s), StringAlignment.Near, s, (int)(165 * alpha), true);
+                    new RectangleF(x, card.Y + 0.4f * s, tw, 22f * s), StringAlignment.Near, s, strongShadow, true);
                 DrawGdiCardText(g, "打开音乐软件即可显示歌词", _gdiCardLyric, cardTextSub,
-                    new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, (int)(120 * alpha), true);
+                    new RectangleF(x, card.Y + 21.2f * s, tw, 19.5f * s), StringAlignment.Near, s, subShadow, true);
             }
         }
 

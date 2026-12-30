@@ -14,6 +14,16 @@ namespace PeripheralBattery
         [STAThread]
         private static void Main(string[] args)
         {
+            // 单文件版：首次运行先把内嵌的随包运行时资源释放到 exe 目录（不可写时退回用户目录）。
+            // 必须在任何 AppPaths / 插件 / 驱动路径被读取之前执行。
+            try
+            {
+                if (!RuntimeBundle.Ensure())
+                {
+                    try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "zhangwai_runtime_extract_error.txt"), "内嵌运行时资源解压失败：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")); } catch { }
+                }
+            }
+            catch { }
             bool selfTest = false;
             bool eqForm = false;
             bool eqShot = false;

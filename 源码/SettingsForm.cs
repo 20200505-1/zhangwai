@@ -1183,7 +1183,8 @@ namespace PeripheralBattery
                 if (int.TryParse(pressed.Substring(4), out si) && si >= 0 && si < TaskbarEngine.States.Length)
                 {
                     _selectedTbState = si;
-                    _tbStateTouched = true;
+                    // 点回当前实际状态时恢复自动跟随；只有手动查看其它场景时才锁定选择。
+                    _tbStateTouched = si != _tbActiveStateIndex;
                     Invalidate();
                 }
                 return;
@@ -3357,7 +3358,7 @@ namespace PeripheralBattery
                 string bgState;
                 if (bgMode == "transparent") bgState = "全透明 · 只保留文字/封面/控件（四种模式统一）";
                 else if (bgMode == "custom") bgState = "自定义 " + (cfg.BgHex ?? "#FFFFFF") + " · 不透明度 " + bgStoredOp + "%";
-                else bgState = "液态玻璃 · 跟随软件主题 · 不透明度 " + bgStoredOp + "%";
+                else bgState = "液态玻璃 · 关透明时自动贴合原任务栏 · 不透明度 " + bgStoredOp + "%";
                 using (SolidBrush cb3 = new SolidBrush(Muted))
                     g.DrawString(bgState, _fHint, cb3, new RectangleF(_lyricsBgSwatch.Right + 8f, card.Y + 242f, card.Right - 24f - (_lyricsBgSwatch.Right + 8f), 30f), cf3);
             }
@@ -3533,6 +3534,13 @@ namespace PeripheralBattery
                     enabled && _hoverKey == key, enabled && _pressedKey == key, sel, false, enabled, enabled ? HoverT(key) : 0f);
                 if (enabled && !sel && i == _tbActiveStateIndex)
                 {
+                    // v18.68.11：当前正在生效的状态加蓝色描边 + 圆点强调，避免用户选中其它场景后修改外观、
+                    // 却因当前场景未变而以为整个模块没有反应。
+                    RectangleF ar = _tbStateHits[i];
+                    ar.Inflate(-0.8f, -0.8f);
+                    using (GraphicsPath ap = GlassUi.Round(ar, 15f))
+                    using (Pen ab = new Pen(Color.FromArgb(210, GlassUi.Current.PrimaryDeep), 1.7f))
+                        g.DrawPath(ab, ap);
                     using (SolidBrush db = new SolidBrush(Color.FromArgb(235, GlassUi.Current.PrimaryDeep)))
                         g.FillEllipse(db, _tbStateHits[i].X + _tbStateHits[i].Width - 10f, _tbStateHits[i].Y + 5f, 5f, 5f);
                 }
@@ -3632,9 +3640,18 @@ namespace PeripheralBattery
             }
 
             string note = "每个状态场景可分别设置外观，修改后立即生效；动态优先级：省电 > 任务视图 > 开始菜单 > 搜索 > 最大化 > 有可见窗口 > 桌面。Normal 系统默认 · Clear 透明（默认 0% 完全透视，可加淡色）· Opaque 实色（固定 100%）· Acrylic 毛玻璃（默认 80%，可调）；托盘配色默认自动适配壁纸明暗，让透明任务栏下的系统时间、输入法与图标保持清晰，也可手动指定浅色 / 深色 / 自定义颜色。";
+            bool editingOtherState = enabled && _selectedTbState != _tbActiveStateIndex
+                && _selectedTbState >= 0 && _selectedTbState < TaskbarEngine.States.Length
+                && _tbActiveStateIndex >= 0 && _tbActiveStateIndex < TaskbarEngine.States.Length;
+            if (editingOtherState)
+            {
+                string editLabel = TaskbarEngine.States[_selectedTbState].ShortLabel;
+                string activeLabel = TaskbarEngine.States[_tbActiveStateIndex].ShortLabel;
+                note = "正在编辑「" + editLabel + "」场景，而当前实际状态是「" + activeLabel + "」。这里的修改只作用于「" + editLabel + "」，不会改变当前「" + activeLabel + "」的外观；点击上方蓝框标出的「" + activeLabel + "」可切回当前场景并立即看到效果。";
+            }
             if (TaskbarEngine.IsConflictingToolRunning())
                 note = "注意：检测到 TranslucentTB 正在运行，它可能覆盖掌外的任务栏透明效果，建议先退出 TranslucentTB 再使用。修改后立即生效。";
-            GlassUi.DrawWrappedNote(g, note, _fHint, Muted, new RectangleF(card.X + 24f, card.Y + 236f, card.Width - 48f, 56f));
+            GlassUi.DrawWrappedNote(g, note, _fHint, editingOtherState ? AccentDeep : Muted, new RectangleF(card.X + 24f, card.Y + 236f, card.Width - 48f, 56f));
         }
 
         private void DrawSettingLabel(Graphics g, string text, float x, float y, float w, float h)

@@ -58,7 +58,6 @@ const IID_ITEXTBLOCK: GUID = guid(0xae2d9271_3b4a_45fc_8468_f7949548f4d5);
 const IID_IICONELEMENT: GUID = guid(0x9af0803b_d04c_467a_bbd5_9b81f02d9a56);
 const IID_ISOLID_COLOR_BRUSH: GUID = guid(0x9d850850_66f3_48df_9a8f_824bd5e070af);
 const IID_IACRYLIC_BRUSH: GUID = guid(0x79bbcf4e_cd66_4f1b_a8b6_cd6d2977c18d);
-const IID_IACRYLIC_BRUSH2: GUID = guid(0xc9645383_b19e_5ac0_86ff_3d90506dbcda);
 const IID_IBRUSH: GUID = guid(0x8806a321_1e06_422c_a1cc_01696559e021);
 const IID_IVT_SERVICE3: GUID = guid(0x0e79c6e0_85a0_4be8_b41a_655cf1fd19bd);
 const IID_IVT_CALLBACK: GUID = guid(0xaa7a8931_80e4_4fec_8f3b_553f87b4966e);
@@ -747,13 +746,6 @@ struct IAcrylicBrushVtbl {
     put_always_use_fallback: unsafe extern "system" fn(*mut c_void, u8) -> HRESULT,
 }
 
-#[repr(C)]
-struct IAcrylicBrush2Vtbl {
-    base: IAcrylicBrushVtbl,
-    get_tint_luminosity_opacity: unsafe extern "system" fn(*mut c_void, *mut f64) -> HRESULT,
-    put_tint_luminosity_opacity: unsafe extern "system" fn(*mut c_void, f64) -> HRESULT,
-}
-
 const IID_IACRYLIC_BRUSH_FACTORY: GUID = guid(0x81a32568_f6cc_4013_8363_928ae23b7a61);
 
 #[repr(C)]
@@ -1001,12 +993,8 @@ unsafe fn create_acrylic_brush(c: WinColor) -> *mut c_void {
         log(&format!("AcrylicBrush.put_TintOpacity hr=0x{:08X}", hr as u32));
     }
     let _ = ((*vtbl).put_always_use_fallback)(ab, 0);
-    let mut ab2: *mut c_void = ptr::null_mut();
-    if qi(ab, &IID_IACRYLIC_BRUSH2, &mut ab2) >= 0 && !ab2.is_null() {
-        let vtbl2 = *(ab2 as *mut *const IAcrylicBrush2Vtbl);
-        let _ = ((*vtbl2).put_tint_luminosity_opacity)(ab2, opacity);
-        release(ab2);
-    }
+    // 注意：不要调用 IAcrylicBrush2::put_TintLuminosityOpacity。
+    // 该属性写入会在 XAML 内部重入等待并造成 UI 线程死锁（实测连续调整不透明度时卡死）。
     release(obj);
     ab
 }
@@ -1168,6 +1156,11 @@ unsafe fn capture_missing_originals() -> bool {
     let mut any = false;
     let mut still_missing = false;
     for (handle, shape) in targets {
+        let _hold = ComHold(add_ref_ptr(shape as *mut c_void) as usize);
+        let still_registered = { SHAPES.lock().unwrap().iter().any(|e| e.handle == handle) };
+        if !still_registered {
+            continue;
+        }
         let fill = get_shape_fill(shape);
         if fill.is_null() {
             still_missing = true;
@@ -1205,16 +1198,45 @@ unsafe fn to_unknown(ptr: *mut c_void) -> usize {
     }
 }
 
+unsafe fn add_ref_ptr(ptr: *mut c_void) -> *mut c_void {
+    if ptr.is_null() {
+        return ptr;
+    }
+    let vtbl = *(ptr as *mut *const IInspectableVtbl);
+    ((*vtbl).add_ref)(ptr);
+    ptr
+}
+
+// 在 XAML 属性写入期间保持 COM 引用：put_Fill / put_Foreground 可能触发可视树变更回调，
+// 回调会 unregister 并释放旧元素引用；如果快照没有自己的引用，正在执行的 COM 调用会被释放
+// 底层对象而永久卡住（嵌套消息循环仍在跑，但 APPLY_BUSY 永远无法复位）。RAII 保证正常释放。
+struct ComHold(usize);
+impl Drop for ComHold {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { release(self.0 as *mut c_void); }
+        }
+    }
+}
+
 unsafe fn detect_fill_drift() {
-    let snap: Vec<(usize, usize)> = {
+    if APPLY_BUSY.load(Ordering::SeqCst) {
+        return;
+    }
+    let snap: Vec<(u64, usize, usize)> = {
         let list = SHAPES.lock().unwrap();
-        list.iter().filter(|e| e.expected != 0).map(|e| (e.shape, e.expected)).collect()
+        list.iter().filter(|e| e.expected != 0).map(|e| (e.handle, e.shape, e.expected)).collect()
     };
     if snap.is_empty() {
         return;
     }
     let mut drift = false;
-    for (shape, expected) in snap {
+    for (handle, shape, expected) in snap {
+        let _hold = ComHold(add_ref_ptr(shape as *mut c_void) as usize);
+        let still = { SHAPES.lock().unwrap().iter().any(|e| e.handle == handle) };
+        if !still {
+            continue;
+        }
         let cur = get_shape_fill(shape);
         let cur_unk = if cur.is_null() {
             ptr::null_mut()
@@ -1266,6 +1288,13 @@ unsafe fn apply_current() {
     let mut missing = false;
     let mut failed = false;
     for (handle, shape, original, is_border) in snapshot {
+        // 属性写入可能重入可视树回调并释放旧元素；先持有自己的引用，避免对象在 COM 调用中途被销毁
+        let _shape_hold = ComHold(add_ref_ptr(shape as *mut c_void) as usize);
+        let _orig_hold = ComHold(if original != 0 { add_ref_ptr(original as *mut c_void) as usize } else { 0 });
+        let still_registered = { SHAPES.lock().unwrap().iter().any(|e| e.handle == handle) };
+        if !still_registered {
+            continue;
+        }
         if original == 0 {
             // TranslucentTB 同样会等系统给 BackgroundFill 初始化好 Fill 后再动手
             missing = true;
@@ -1393,7 +1422,7 @@ unsafe fn apply_current() {
     );
     let _ = std::fs::write(status_path(), status);
     APPLY_BUSY.store(false, Ordering::SeqCst);
-    if APPLY_PENDING.swap(false, Ordering::SeqCst) {
+    if APPLY_PENDING.swap(false, Ordering::SeqCst) || NEED_APPLY.swap(false, Ordering::SeqCst) {
         apply_current();
     }
 }
@@ -1584,6 +1613,12 @@ unsafe fn apply_tray(active: bool, brush: usize) -> (u32, u32) {
     let mut applied = 0u32;
     let mut restored = 0u32;
     for (handle, target, original, kind, expected) in snapshot {
+        let _target_hold = ComHold(add_ref_ptr(target as *mut c_void) as usize);
+        let _orig_hold = ComHold(if original != 0 { add_ref_ptr(original as *mut c_void) as usize } else { 0 });
+        let still_registered = { TRAYS.lock().unwrap().iter().any(|e| e.handle == handle) };
+        if !still_registered {
+            continue;
+        }
         let slot = if kind == 1 { 7 } else { 19 };
         if active {
             let expected_unk = to_unknown(brush as *mut c_void);
@@ -1629,6 +1664,9 @@ unsafe fn apply_tray(active: bool, brush: usize) -> (u32, u32) {
 }
 
 unsafe fn detect_tray_drift() {
+    if APPLY_BUSY.load(Ordering::SeqCst) {
+        return;
+    }
     let snap: Vec<(u64, usize, u8, usize)> = {
         let list = TRAYS.lock().unwrap();
         list.iter().filter(|e| e.expected != 0).map(|e| (e.handle, e.target, e.kind, e.expected)).collect()
@@ -1637,7 +1675,12 @@ unsafe fn detect_tray_drift() {
         return;
     }
     let mut drift = false;
-    for (_handle, target, kind, expected) in snap {
+    for (handle, target, kind, expected) in snap {
+        let _hold = ComHold(add_ref_ptr(target as *mut c_void) as usize);
+        let still_registered = { TRAYS.lock().unwrap().iter().any(|e| e.handle == handle) };
+        if !still_registered {
+            continue;
+        }
         let slot = if kind == 1 { 6 } else { 18 };
         let cur = get_fg(target, slot);
         let cur_unk = if cur.is_null() {
@@ -1682,6 +1725,13 @@ unsafe extern "system" fn timer_proc(_hwnd: *mut c_void, _msg: u32, _id: usize, 
         }
     };
     let need_apply = NEED_APPLY.swap(false, Ordering::SeqCst);
+    if APPLY_BUSY.load(Ordering::SeqCst) {
+        // 正在写入 XAML 属性时触发的嵌套消息循环：不要重入 apply，记录待重刷由外层结束后处理
+        if changed || need_apply {
+            APPLY_PENDING.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
     if changed || need_apply {
         apply_current();
         return;

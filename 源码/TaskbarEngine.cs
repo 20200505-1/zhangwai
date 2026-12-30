@@ -265,15 +265,18 @@ namespace PeripheralBattery
         }
         public static string CfgPath { get { return Path.Combine(CfgDir, "taskbar_appearance.cfg"); } }
         public static string StatusPath { get { return Path.Combine(CfgDir, "taskbar_engine_status.txt"); } }
-        public static string DllPath { get { return Path.Combine(Path.Combine(Path.Combine(AppPaths.ExeDir, "engine"), "taskbar"), "ZweiTaskbarTap.dll"); } }
+        // 任务栏引擎 DLL 固定放到共享目录：XAML 诊断会把首次注入的 DLL 一直留在 explorer 里，
+        // 如果从不同目录（完整包 / 单文件 exe / 其他副本）各自加载，会同时驻留多份引擎互相覆盖。
+        public static string DllPath { get { return Path.Combine(Path.Combine(Path.Combine(CfgDir, "engine"), "taskbar"), "ZweiTaskbarTap.dll"); } }
 
         private static readonly object _engineDllEnsureLock = new object();
         private static string _engineDllEnsureErr = "";
         private static int _engineDllLastTryTick;
 
         /// <summary>
-        /// 任务栏引擎 DLL 同时以内嵌资源随主程序提供：当用户只拷贝了 exe、解压不完整或文件被杀毒软件隔离导致
-        /// engine\taskbar\ZweiTaskbarTap.dll 缺失时，自动从主程序还原，避免透明功能报“缺少任务栏引擎文件”。
+        /// 把随包内置的 ZweiTaskbarTap.dll 同步到共享目录（%LOCALAPPDATA%\ZhangwaiHub\engine\taskbar），
+        /// 所有安装位置/单文件副本共用同一份路径，避免 explorer 里驻留多份任务栏引擎互相抢占；
+        /// 若旧版本 DLL 已被 explorer 占用锁住，则继续复用已驻留的版本，不再往 explorer 里叠加第二份。
         /// </summary>
         public static bool EnsureEngineDll(out string error)
         {
@@ -283,44 +286,52 @@ namespace PeripheralBattery
             {
                 try
                 {
-                    if (File.Exists(path) && new FileInfo(path).Length > 65536) return true;
-                    int now = Environment.TickCount;
-                    if (_engineDllEnsureErr.Length > 0 && unchecked(now - _engineDllLastTryTick) >= 0 && unchecked(now - _engineDllLastTryTick) < 5000)
+                    string dir = Path.GetDirectoryName(path);
+                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    string tmp = path + ".new";
+                    try
                     {
-                        error = _engineDllEnsureErr;
-                        return false;
-                    }
-                    _engineDllLastTryTick = now;
-                    using (Stream res = typeof(TaskbarEngine).Assembly.GetManifestResourceStream("PeripheralBattery.ZweiTaskbarTap.dll"))
-                    {
-                        if (res == null)
+                        // 始终以主程序内嵌引擎为准：旧完整包 / 旧运行时目录升级到新 exe 时，随包外部 DLL 可能仍是旧版，
+                        // 不能把旧 DLL 再同步到共享目录，否则透明死锁修复不会生效。
+                        using (Stream res = typeof(TaskbarEngine).Assembly.GetManifestResourceStream("PeripheralBattery.ZweiTaskbarTap.dll"))
                         {
-                            error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll）";
-                            _engineDllEnsureErr = error;
-                            return false;
-                        }
-                        string dir = Path.GetDirectoryName(path);
-                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                        string tmp = path + ".restore";
-                        try
-                        {
+                            if (res == null)
+                            {
+                                if (File.Exists(path) && new FileInfo(path).Length > 65536) return true;
+                                error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll）";
+                                _engineDllEnsureErr = error;
+                                return false;
+                            }
                             using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                             {
                                 byte[] buf = new byte[81920];
                                 int n;
                                 while ((n = res.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
                             }
-                            if (File.Exists(path))
-                            {
-                                try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
-                                File.Delete(path);
-                            }
-                            File.Move(tmp, path);
                         }
-                        finally
+                        bool same = false;
+                        if (File.Exists(path) && new FileInfo(path).Length > 65536)
                         {
-                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                            try { same = FilesEqual(tmp, path); }
+                            catch { same = false; }
                         }
+                        if (same) return true;
+                        if (File.Exists(path))
+                        {
+                            try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                            File.Delete(path);
+                        }
+                        File.Move(tmp, path);
+                    }
+                    catch
+                    {
+                        // 共享 DLL 正在被 explorer 使用（旧版本驻留）时无法覆盖：复用已驻留版本即可，不能换路径再注入一份。
+                        if (File.Exists(path) && new FileInfo(path).Length > 65536) return true;
+                        throw;
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                     }
                     _engineDllEnsureErr = "";
                     return true;
@@ -330,6 +341,25 @@ namespace PeripheralBattery
                     error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll），自动恢复失败（可能被杀毒软件拦截）：" + ex.Message;
                     _engineDllEnsureErr = error;
                     return false;
+                }
+            }
+        }
+
+        private static bool FilesEqual(string a, string b)
+        {
+            FileInfo fa = new FileInfo(a), fb = new FileInfo(b);
+            if (fa.Length != fb.Length) return false;
+            using (FileStream sa = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (FileStream sb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                byte[] ba = new byte[81920], bb = new byte[81920];
+                while (true)
+                {
+                    int na = sa.Read(ba, 0, ba.Length);
+                    int nb = sb.Read(bb, 0, bb.Length);
+                    if (na != nb) return false;
+                    if (na == 0) return true;
+                    for (int i = 0; i < na; i++) if (ba[i] != bb[i]) return false;
                 }
             }
         }
@@ -1275,9 +1305,9 @@ namespace PeripheralBattery
             if (e.Cls == "Windows.UI.Core.CoreWindow" || e.Cls == "MultitaskingViewFrame") return false;
             if (e.Cls == "ShellExperienceHost" || e.Cls == "SearchApp") return false;
             if (e.Title != null && (e.Title.IndexOf("NVIDIA GeForce Overlay", StringComparison.OrdinalIgnoreCase) >= 0 || e.Title.IndexOf("NVIDIA Overlay", StringComparison.OrdinalIgnoreCase) >= 0)) return false;
-            // 掌外自己的窗口（任务栏电量条、主界面、设置页、设备页）都不算「有可见窗口」，
-            // 这样在设置页里调节任务栏外观时能实时看到桌面状态的预期效果
-            if (e.Pid == (uint)SelfPid) return false;
+            // 掌外自己的普通窗口（主界面、设置页等）按普通应用窗口计入「有窗口 / 最大化」场景：
+            // 在设置页里调「有窗口」外观时，任务栏应立即显示对应效果，而不是仍停留在「桌面」导致看起来毫无变化。
+            // 任务栏电量条/歌词/弹窗等浮层是 TOOLWINDOW/NOACTIVATE，已在前面被过滤，不会误算。
             if (e.Cls == "ApplicationFrameWindow" && e.W >= 300 && e.H >= 200) return true;
             if (!string.IsNullOrEmpty(e.Title))
             {

@@ -12,12 +12,14 @@ namespace PeripheralBattery
 {
     /// <summary>
     /// 掌外「网络测速」窗口（液态玻璃风格，自绘）：
-    /// 实时显示当前速度、下载/上传/延迟/抖动与实时曲线，完成后给出网络评级与场景建议。
+    /// 参考华为电脑管家测速页（仪表盘 + 当前网络/节点 + 延迟/抖动/丢包/下载/上传）
+    /// 与 SpeedTestWorld 仪表盘（四指标评级、独立下载/上传走势、传输时间估算、测速指南），
+    /// 接入信通院官方节点，自动优选最优节点，控制通道加密并附带请求签名。
     /// </summary>
     public sealed class NetSpeedForm : Form
     {
-        private const float W = 600f;
-        private const float H = 636f;
+        private const float W = 840f;
+        private const float H = 708f;
 
         private struct CurvePoint
         {
@@ -32,17 +34,20 @@ namespace PeripheralBattery
         private Bitmap _wall;
 
         private readonly Font _fTitle = new Font("Microsoft YaHei UI", 14.6f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fSub = new Font("Microsoft YaHei UI", 8.7f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fPhase = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fBig = new Font("Microsoft YaHei UI", 39f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fUnit = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 10.8f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fMetric = new Font("Microsoft YaHei UI", 10.8f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fBody = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular, GraphicsUnit.Point);
+        private readonly Font _fSub = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular, GraphicsUnit.Point);
+        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 9.6f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fMetric = new Font("Microsoft YaHei UI", 14.2f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fMetricSmall = new Font("Microsoft YaHei UI", 12.4f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fUnit = new Font("Microsoft YaHei UI", 7.6f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fGauge = new Font("Microsoft YaHei UI", 21f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fEstimate = new Font("Microsoft YaHei UI", 15.5f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fBody = new Font("Microsoft YaHei UI", 8.7f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font _fSmall = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font _fSmallB = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold, GraphicsUnit.Point);
+        private readonly Font _fTiny = new Font("Microsoft YaHei UI", 7.5f, FontStyle.Regular, GraphicsUnit.Point);
+        private readonly Font _fTinyB = new Font("Microsoft YaHei UI", 7.5f, FontStyle.Bold, GraphicsUnit.Point);
         private readonly Font _fButton = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fTiny = new Font("Microsoft YaHei UI", 7.6f, FontStyle.Regular, GraphicsUnit.Point);
+        private readonly Font _fGuideTitle = new Font("Microsoft YaHei UI", 11.2f, FontStyle.Bold, GraphicsUnit.Point);
 
         private NetworkSpeedTestEngine _engine;
         private volatile bool _stopRequested;
@@ -52,6 +57,7 @@ namespace PeripheralBattery
         private SpeedTestResult _result;
         private string _error = "";
         private string _idleStatus = "";
+        private string _networkName = "";
         private readonly Stopwatch _phaseSw = new Stopwatch();
         private readonly List<CurvePoint> _downPts = new List<CurvePoint>();
         private readonly List<CurvePoint> _upPts = new List<CurvePoint>();
@@ -62,7 +68,7 @@ namespace PeripheralBattery
         private bool _dragging;
         private Point _dragOffset;
 
-        // v1.0.8：信通院官方节点选择（默认自动优选，可切换附近官方节点）
+        // 信通院官方节点选择（默认自动优选，可切换附近官方节点）
         private CaictNodePreference _pref = new CaictNodePreference();
         private CaictNodeSelection _lastSelection;
         private bool _pickerOpen;
@@ -70,28 +76,88 @@ namespace PeripheralBattery
         private string _pickerError = "";
         private int _pickerGen;
         private CaictNodeSelection _pickerSelection;
+        private bool _guideOpen;
 
         private static Color Ink { get { return GlassUi.Ink; } }
         private static Color Muted { get { return Color.FromArgb(255, 71, 85, 105); } }
         private static Color SoftInk { get { return Color.FromArgb(255, 30, 41, 59); } }
         private static Color Accent { get { return GlassUi.Current.Primary; } }
         private static Color AccentDeep { get { return GlassUi.Current.PrimaryDeep; } }
-        private static Color UploadColor { get { return Color.FromArgb(255, 234, 138, 20); } }
+        private static Color DownBlue { get { return Color.FromArgb(255, 37, 110, 235); } }
+        private static Color DownAmber { get { return Color.FromArgb(255, 217, 119, 6); } }
+        private static Color DownRed { get { return Color.FromArgb(255, 220, 38, 38); } }
+        private static Color UpColor { get { return Color.FromArgb(255, 13, 148, 136); } }
+        private static Color LatColor { get { return Color.FromArgb(255, 79, 70, 229); } }
+        private static Color JitColor { get { return Color.FromArgb(255, 139, 92, 246); } }
 
-        private RectangleF CloseRect { get { return new RectangleF(W - 60f, 18f, 38f, 38f); } }
-        private RectangleF StartRect { get { return new RectangleF(W - 24f - 152f, H - 62f, 152f, 40f); } }
-        private RectangleF CopyRect { get { return new RectangleF(W - 24f - 152f - 12f - 108f, H - 62f, 108f, 40f); } }
-        private RectangleF NodeButtonRect { get { return new RectangleF(24f + (W - 48f) - 18f - 88f, 448f, 88f, 26f); } }
-        private RectangleF DoneNodeRect { get { return new RectangleF(42f + 190f, 446f, (W - 48f) - 36f - 190f, 30f); } }
-        private RectangleF PickerPanelRect { get { return new RectangleF(24f, 56f, W - 48f, H - 88f); } }
+        /// <summary>
+        /// 下载展示色：常态使用蓝色（避免红色造成“异常/告警”的误读）；
+        /// 仅在没有网速、测速失败或下载评级为“较差”（&lt; 15 Mbps）时使用红色；
+        /// 15–50 Mbps（一般）使用琥珀色提示。
+        /// </summary>
+        private Color DownloadColor()
+        {
+            if (_error.Length > 0 || _snap.Phase == "error") return DownRed;
+            string net = _networkName ?? "";
+            if (net.IndexOf("无网络", StringComparison.Ordinal) >= 0 || net.IndexOf("未连接", StringComparison.Ordinal) >= 0) return DownRed;
+            if (_done && _result != null)
+            {
+                double d = _result.DownloadMbps;
+                if (d <= 0.0001 || d < 15) return DownRed;
+                if (d < 50) return DownAmber;
+                return DownBlue;
+            }
+            if (_running)
+            {
+                if (_snap.Phase == "download")
+                {
+                    double d = _snap.DownloadMbps;
+                    if (d <= 0.0001)
+                        return (_phaseSw.IsRunning && _phaseSw.Elapsed.TotalSeconds > 2.5) ? DownRed : DownBlue;
+                    if (_phaseSw.IsRunning && _phaseSw.Elapsed.TotalSeconds > 1.5)
+                    {
+                        if (d < 15) return DownRed;
+                        if (d < 50) return DownAmber;
+                    }
+                    return DownBlue;
+                }
+                if (_snap.Phase == "upload")
+                {
+                    double d = _snap.DownloadMbps;
+                    if (d <= 0.0001 || d < 15) return DownRed;
+                    if (d < 50) return DownAmber;
+                    return DownBlue;
+                }
+            }
+            return DownBlue;
+        }
+
+        private Color DownloadGradeColor()
+        {
+            if (_result == null) return Color.FromArgb(255, 21, 128, 61);
+            double d = _result.DownloadMbps;
+            if (d <= 0.0001 || d < 15) return DownRed;
+            if (d < 50) return DownAmber;
+            return Color.FromArgb(255, 21, 128, 61);
+        }
+
+        private RectangleF TopCard { get { return new RectangleF(24f, 68f, W - 48f, 176f); } }
+        private RectangleF CloseRect { get { return new RectangleF(W - 58f, 15f, 36f, 36f); } }
+        private RectangleF StartRect { get { return new RectangleF(W - 24f - 152f, H - 56f, 152f, 38f); } }
+        private RectangleF CopyRect { get { return new RectangleF(W - 24f - 152f - 12f - 86f - 10f - 108f, H - 55f, 108f, 36f); } }
+        private RectangleF GuideRect { get { return new RectangleF(W - 24f - 152f - 12f - 86f, H - 52f, 86f, 30f); } }
+        private RectangleF NodeButtonRect { get { return new RectangleF(TopCard.Right - 18f - 88f, TopCard.Y + 12f, 88f, 26f); } }
+        private RectangleF PickerPanelRect { get { return new RectangleF((W - 600f) / 2f, 64f, 600f, 556f); } }
         private RectangleF PickerCloseRect { get { RectangleF p = PickerPanelRect; return new RectangleF(p.Right - 46f, p.Y + 12f, 32f, 32f); } }
+        private RectangleF GuidePanelRect { get { return new RectangleF((W - 600f) / 2f, 64f, 600f, 560f); } }
+        private RectangleF GuideCloseRect { get { RectangleF p = GuidePanelRect; return new RectangleF(p.Right - 46f, p.Y + 12f, 32f, 32f); } }
 
         private RectangleF PickerRowRect(int index)
         {
             RectangleF p = PickerPanelRect;
             float top = p.Y + 64f;
             if (index <= 0) return new RectangleF(p.X + 14f, top, p.Width - 28f, 40f);
-            return new RectangleF(p.X + 14f, top + 44f + (index - 1) * 44f, p.Width - 28f, 40f);
+            return new RectangleF(p.X + 14f, top + index * 44f, p.Width - 28f, 40f);
         }
 
         private int PickerRowAt(PointF pt)
@@ -110,7 +176,7 @@ namespace PeripheralBattery
         {
             Text = "网络测速 - 掌外";
             FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = true;
             TopMost = false;
             KeyPreview = true;
@@ -121,6 +187,7 @@ namespace PeripheralBattery
             try { Icon = IconPainter.CreateAppIcon(); } catch { }
             try { _wall = GlassUi.LoadBackdropBlur(96, 92); } catch { _wall = null; }
             try { _pref = CaictNodeCatalog.LoadPreference(); } catch { _pref = new CaictNodePreference(); }
+            try { _networkName = NetworkInfo.GetActiveNetworkName(); } catch { _networkName = "当前网络"; }
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 100;
@@ -131,6 +198,19 @@ namespace PeripheralBattery
                 else if (_running) Invalidate();
             };
             _animTimer.Start();
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            try
+            {
+                Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+                Location = new Point(x, y);
+            }
+            catch { }
         }
 
         protected override CreateParams CreateParams
@@ -172,14 +252,20 @@ namespace PeripheralBattery
             try { if (_engine != null) _engine.Cancel(); } catch { }
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
-            _fTitle.Dispose(); _fSub.Dispose(); _fPhase.Dispose(); _fBig.Dispose(); _fUnit.Dispose(); _fH2.Dispose();
-            _fMetric.Dispose(); _fBody.Dispose(); _fSmall.Dispose(); _fSmallB.Dispose(); _fButton.Dispose(); _fTiny.Dispose();
+            _fTitle.Dispose(); _fSub.Dispose(); _fH2.Dispose(); _fMetric.Dispose(); _fMetricSmall.Dispose();
+            _fUnit.Dispose(); _fGauge.Dispose(); _fEstimate.Dispose(); _fBody.Dispose(); _fSmall.Dispose();
+            _fSmallB.Dispose(); _fTiny.Dispose(); _fTinyB.Dispose(); _fButton.Dispose(); _fGuideTitle.Dispose();
             base.OnFormClosed(e);
         }
 
         private string HitAt(Point p)
         {
             PointF pt = new PointF(p.X, p.Y);
+            if (_guideOpen)
+            {
+                if (GuideCloseRect.Contains(pt) || !GuidePanelRect.Contains(pt)) return "guideclose";
+                return "";
+            }
             if (_pickerOpen)
             {
                 if (PickerCloseRect.Contains(pt)) return "pickerclose";
@@ -189,8 +275,8 @@ namespace PeripheralBattery
             if (CloseRect.Contains(pt)) return "close";
             if (CopyRect.Contains(pt) && _done && _result != null) return "copy";
             if (StartRect.Contains(pt)) return "start";
-            if (!_running && !_done && NodeButtonRect.Contains(pt)) return "nodebtn";
-            if (!_running && _done && _result != null && DoneNodeRect.Contains(pt)) return "nodebtn";
+            if (GuideRect.Contains(pt)) return "guide";
+            if (!_running && NodeButtonRect.Contains(pt)) return "nodebtn";
             return "";
         }
 
@@ -199,13 +285,18 @@ namespace PeripheralBattery
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             PointF pt = new PointF(e.X, e.Y);
+            if (_guideOpen)
+            {
+                if (!GuidePanelRect.Contains(pt) || GuideCloseRect.Contains(pt)) CloseGuide();
+                return;
+            }
             if (_pickerOpen && !PickerPanelRect.Contains(pt) && !PickerCloseRect.Contains(pt))
             {
                 CloseNodePicker();
                 return;
             }
             string k = HitAt(e.Location);
-            if (!_pickerOpen && k.Length == 0 && e.Y <= 76f)
+            if (!_pickerOpen && !_guideOpen && k.Length == 0 && e.Y <= 64f)
             {
                 _dragging = true;
                 Point sp = Cursor.Position;
@@ -257,6 +348,11 @@ namespace PeripheralBattery
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (_guideOpen)
+            {
+                if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter) { e.Handled = true; CloseGuide(); }
+                return;
+            }
             if (_pickerOpen)
             {
                 if (e.KeyCode == Keys.Escape) { e.Handled = true; CloseNodePicker(); }
@@ -269,6 +365,8 @@ namespace PeripheralBattery
 
         private void HandleHit(string key)
         {
+            if (key == "guideclose") { CloseGuide(); return; }
+            if (key == "guide") { OpenGuide(); return; }
             if (key == "pickerclose") { CloseNodePicker(); return; }
             if (key.StartsWith("pick:", StringComparison.Ordinal))
             {
@@ -280,6 +378,22 @@ namespace PeripheralBattery
             if (key == "close") { Close(); return; }
             if (key == "start") { if (_running) StopTest(); else StartTest(); return; }
             if (key == "copy") CopyResult();
+        }
+
+        private void OpenGuide()
+        {
+            _guideOpen = true;
+            _hoverKey = "";
+            _pressedKey = "";
+            Invalidate();
+        }
+
+        private void CloseGuide()
+        {
+            _guideOpen = false;
+            _hoverKey = "";
+            _pressedKey = "";
+            Invalidate();
         }
 
         // ------------------------------------------------------------------ 官方节点选择面板
@@ -411,7 +525,7 @@ namespace PeripheralBattery
                 return _result.NodeName + (string.IsNullOrEmpty(_result.NodeLocation) ? "" : " · " + _result.NodeLocation);
             if (_lastSelection != null && _lastSelection.Best != null)
                 return _lastSelection.Best.DisplayName + (_lastSelection.Best.RegionText.Length > 0 ? " · " + _lastSelection.Best.RegionText : "");
-            return "自动选择（本机线路匹配 + 延迟优选）";
+            return "自动选择（归属分档 + HTTP 首包优选）";
         }
 
         private void StartTest()
@@ -427,6 +541,7 @@ namespace PeripheralBattery
             _idleStatus = "";
             _copied = false;
             _snap = new SpeedTestSnapshot();
+            _snap.NetworkName = _networkName;
             _downPts.Clear();
             _upPts.Clear();
             _phaseSw.Reset();
@@ -481,6 +596,7 @@ namespace PeripheralBattery
                         }
                         _result = result;
                         _done = true;
+                        if (!string.IsNullOrEmpty(result.NetworkName)) _networkName = result.NetworkName;
                         if (result.NodeAuto && engine.LastSelection != null && engine.LastSelection.Candidates != null && engine.LastSelection.Candidates.Count > 0)
                             _lastSelection = engine.LastSelection;
                         _snap.Phase = "done";
@@ -490,6 +606,7 @@ namespace PeripheralBattery
                         _snap.UploadMbps = result.UploadMbps;
                         _snap.PingMs = result.PingMs;
                         _snap.JitterMs = result.JitterMs;
+                        _snap.NetworkName = _networkName;
                         Invalidate();
                     });
                 }
@@ -522,6 +639,7 @@ namespace PeripheralBattery
                 if (s.Phase == "download") _downPts.Add(cp);
                 else _upPts.Add(cp);
             }
+            if (!string.IsNullOrEmpty(s.NetworkName)) _networkName = s.NetworkName;
             _snap = s;
             Invalidate();
         }
@@ -534,13 +652,15 @@ namespace PeripheralBattery
                 SpeedTestResult r = _result;
                 string up = r.UploadFailed ? "不可用（" + r.UploadNote + "）" : r.UploadMbps.ToString("0.00") + " Mbps";
                 string text = "掌外网络测速结果\r\n"
+                    + "网络：" + (string.IsNullOrEmpty(r.NetworkName) ? _networkName : r.NetworkName) + "\r\n"
                     + "测速节点：" + r.Server + (r.NodeIp.Length > 0 ? "（" + r.NodeIp + ":" + r.NodePort + "）" : "") + (r.NodeAuto ? " · 自动优选" : " · 手动指定") + "\r\n"
                     + "下载速度：" + r.DownloadMbps.ToString("0.00") + " Mbps\r\n"
                     + "上传速度：" + up + "\r\n"
-                    + "延迟：" + r.PingMs.ToString("0.0") + " ms（最小 " + r.MinPingMs.ToString("0.0") + " / 最大 " + r.MaxPingMs.ToString("0.0") + "）\r\n"
-                    + "抖动：" + r.JitterMs.ToString("0.0") + " ms · 失败率 " + r.LossPercent.ToString("0.0") + "%\r\n"
+                    + "延迟：" + r.PingMs.ToString("0.0") + " ms（HTTP 首包，最小 " + r.MinPingMs.ToString("0.0") + " / 最大 " + r.MaxPingMs.ToString("0.0") + "）\r\n"
+                    + "抖动：" + r.JitterMs.ToString("0.0") + " ms · 丢包率 " + r.LossPercent.ToString("0.0") + "%\r\n"
                     + "评级：" + r.Grade + "\r\n"
                     + "建议：" + r.Advice + "\r\n"
+                    + "安全：HTTPS/TLS 控制通道 + HMAC-SHA256 请求签名 · 本地状态 AES-256 加密\r\n"
                     + "时间：" + r.FinishedAt.ToString("yyyy-MM-dd HH:mm:ss");
                 Clipboard.SetText(text);
                 _copied = true;
@@ -549,6 +669,8 @@ namespace PeripheralBattery
             }
             catch { }
         }
+
+        // ------------------------------------------------------------------ 绘制基础
 
         private static StringFormat CenterFormat(bool noWrap)
         {
@@ -569,6 +691,17 @@ namespace PeripheralBattery
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 g.DrawString(text ?? "", font, br, rect, sf);
+            }
+        }
+
+        private static void DrawMiniCard(Graphics g, RectangleF r, bool hover)
+        {
+            using (GraphicsPath gp = GlassUi.Round(r, 12f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(hover ? 170 : 118, 255, 255, 255)))
+                    g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(hover ? 170 : 105, 255, 255, 255), 1f))
+                    g.DrawPath(p, gp);
             }
         }
 
@@ -593,322 +726,273 @@ namespace PeripheralBattery
                 g.FillRectangle(wash, 12f, 12f, W - 24f, H - 24f);
 
             DrawHeader(g);
-            DrawMainCard(g);
-            DrawChartCard(g);
-            DrawInfoCard(g);
-            DrawButtons(g);
+            DrawDashboard(g);
+            DrawCharts(g);
+            DrawEstimate(g);
+            DrawInfo(g);
+            DrawFooter(g);
             if (_pickerOpen) DrawNodePicker(g);
+            if (_guideOpen) DrawGuidePanel(g);
         }
 
         private void DrawHeader(Graphics g)
         {
-            RectangleF iconRect = new RectangleF(24f, 18f, 46f, 46f);
-            using (GraphicsPath ip = GlassUi.Round(iconRect, 15f))
+            RectangleF iconRect = new RectangleF(24f, 14f, 40f, 40f);
+            using (GraphicsPath ip = GlassUi.Round(iconRect, 13f))
             using (LinearGradientBrush ib = new LinearGradientBrush(iconRect,
                 Color.FromArgb(255, 37, 99, 235), Color.FromArgb(255, 6, 182, 212), 60f))
                 g.FillPath(ib, ip);
-            // 简洁测速仪表图标
-            using (Pen wp = new Pen(Color.White, 2.4f))
+            using (Pen wp = new Pen(Color.White, 2.1f))
             {
                 wp.StartCap = LineCap.Round; wp.EndCap = LineCap.Round;
-                float cx = iconRect.X + 23f, cy = iconRect.Y + 26f;
-                g.DrawArc(wp, cx - 12f, cy - 12f, 24f, 24f, 195f, 150f);
-                g.DrawLine(wp, cx, cy, cx + 8f, cy - 8f);
-                using (SolidBrush dot = new SolidBrush(Color.White)) g.FillEllipse(dot, cx - 3f, cy - 3f, 6f, 6f);
+                float cx = iconRect.X + 20f, cy = iconRect.Y + 22f;
+                g.DrawArc(wp, cx - 10.5f, cy - 10.5f, 21f, 21f, 195f, 150f);
+                g.DrawLine(wp, cx, cy, cx + 7f, cy - 7f);
+                using (SolidBrush dot = new SolidBrush(Color.White)) g.FillEllipse(dot, cx - 2.6f, cy - 2.6f, 5.2f, 5.2f);
             }
-            DrawEllipsis(g, "网络测速", _fTitle, Ink, new RectangleF(82f, 14f, W - 160f, 28f), StringAlignment.Near);
-            DrawEllipsis(g, "掌外自研多线程测速引擎 · 信通院官方节点 · 下载 / 上传 / 延迟 / 实时曲线", _fSub, Muted, new RectangleF(83f, 44f, W - 158f, 20f), StringAlignment.Near);
+            DrawEllipsis(g, "网络测速", _fTitle, Ink, new RectangleF(74f, 10f, W - 150f, 26f), StringAlignment.Near);
+            DrawEllipsis(g, "掌外自研多线程测速引擎 · 信通院官方节点 · 自动优选最优节点 · 加密控制通道", _fSub, Muted, new RectangleF(75f, 36f, W - 150f, 18f), StringAlignment.Near);
 
             bool hov = _hoverKey == "close" || _pressedKey == "close";
             RectangleF cr = CloseRect;
             using (GraphicsPath cp = GlassUi.Round(cr, cr.Width / 2f))
             using (SolidBrush cb = new SolidBrush(Color.FromArgb(hov ? 150 : 95, 255, 255, 255)))
                 g.FillPath(cb, cp);
-            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.9f))
+            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.8f))
             {
                 xp.StartCap = LineCap.Round; xp.EndCap = LineCap.Round;
                 float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
-                g.DrawLine(xp, cx - 5.5f, cy - 5.5f, cx + 5.5f, cy + 5.5f);
-                g.DrawLine(xp, cx + 5.5f, cy - 5.5f, cx - 5.5f, cy + 5.5f);
+                g.DrawLine(xp, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
+                g.DrawLine(xp, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
             }
         }
 
-        private string PhaseLabel(out Color labelColor)
+        private string GaugeCaption(out Color color)
         {
-            labelColor = AccentDeep;
+            color = AccentDeep;
             if (_running)
             {
-                if (_snap.Phase == "selecting") { labelColor = Color.FromArgb(255, 67, 56, 202); return "选择节点中"; }
-                if (_snap.Phase == "latency") { labelColor = Color.FromArgb(255, 14, 116, 144); return "延迟测试中"; }
-                if (_snap.Phase == "download") { labelColor = AccentDeep; return "下载测速中"; }
-                if (_snap.Phase == "upload") { labelColor = Color.FromArgb(255, 180, 83, 9); return "上传测速中"; }
+                if (_snap.Phase == "selecting") { color = Color.FromArgb(255, 67, 56, 202); return "正在优选节点"; }
+                if (_snap.Phase == "latency") { color = Color.FromArgb(255, 14, 116, 144); return "测量 HTTP 首包延迟"; }
+                if (_snap.Phase == "download") { color = DownloadColor(); return "当前下载速度"; }
+                if (_snap.Phase == "upload") { color = UpColor; return "当前上传速度"; }
                 return "测速中";
             }
-            if (_snap.Phase == "error" || _error.Length > 0) { labelColor = Color.FromArgb(255, 185, 28, 28); return "测速失败"; }
-            if (_done && _result != null) { labelColor = Color.FromArgb(255, 21, 128, 61); return "测速完成"; }
-            if (_idleStatus.Length > 0) { labelColor = Muted; return _idleStatus; }
+            if (_snap.Phase == "error" || _error.Length > 0) { color = DownRed; return "测速失败"; }
+            if (_done && _result != null) { color = DownloadColor(); return "下载速度 · 测速完成"; }
+            if (_idleStatus.Length > 0) { color = Muted; return _idleStatus; }
             return "准备就绪";
         }
 
-        private void DrawMainCard(Graphics g)
+        private double DisplaySpeed()
         {
-            RectangleF card = new RectangleF(24f, 82f, W - 48f, 158f);
+            if (_running) return _snap.CurrentMbps;
+            if (_done && _result != null) return _result.DownloadMbps;
+            return 0;
+        }
+
+        private double GaugeMax(double value)
+        {
+            double need = Math.Max(10.0, value * 1.15);
+            double[] steps = new double[] { 10, 20, 50, 100, 200, 300, 500, 800, 1000, 1500, 2000, 2500, 5000, 10000 };
+            for (int i = 0; i < steps.Length; i++) if (steps[i] >= need) return steps[i];
+            return Math.Ceiling(need / 1000.0) * 1000.0;
+        }
+
+        private void DrawDashboard(Graphics g)
+        {
+            RectangleF card = TopCard;
             GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
 
-            Color phaseColor;
-            string phaseLabel = PhaseLabel(out phaseColor);
-            float pillW = 92f;
-            RectangleF pill = new RectangleF(card.X + 20f, card.Y + 16f, pillW, 23f);
-            using (GraphicsPath pp = GlassUi.Round(pill, 11.5f))
-            using (SolidBrush pb = new SolidBrush(Color.FromArgb(32, phaseColor)))
-                g.FillPath(pb, pp);
-            using (Pen ppen = new Pen(Color.FromArgb(110, phaseColor), 1f))
-            using (GraphicsPath pp2 = GlassUi.Round(pill, 11.5f))
-                g.DrawPath(ppen, pp2);
-            using (StringFormat pf = CenterFormat(true))
-            using (SolidBrush ptb = new SolidBrush(phaseColor))
-                g.DrawString(phaseLabel, _fPhase, ptb, pill, pf);
-
-            double big = 0;
-            string caption = "准备测速";
-            if (_running)
+            // ---------------- 左侧仪表盘（参考华为电脑管家）
+            float cx = card.X + 96f, cy = card.Y + 82f, r = 58f;
+            using (Pen track = new Pen(Color.FromArgb(42, 100, 116, 139), 9f))
             {
-                big = _snap.CurrentMbps;
-                if (_snap.Phase == "upload") caption = "当前上传速度";
-                else if (_snap.Phase == "download") caption = "当前下载速度";
-                else if (_snap.Phase == "latency") caption = "正在测量 TCP 握手延迟";
-                else if (_snap.Phase == "selecting") caption = "正在选择信通院官方节点";
-                else caption = "正在准备测速";
+                track.StartCap = LineCap.Round; track.EndCap = LineCap.Round;
+                g.DrawArc(track, cx - r, cy - r, r * 2f, r * 2f, 150f, 240f);
             }
-            else if (_done && _result != null)
+            double speed = DisplaySpeed();
+            double gmax = GaugeMax(speed);
+            float ratio = (float)Math.Max(0.0, Math.Min(1.0, speed / gmax));
+            Color capColor;
+            string cap = GaugeCaption(out capColor);
+            if (ratio > 0.008f)
             {
-                big = _result.DownloadMbps;
-                caption = "下载速度";
+                using (Pen val = new Pen(capColor, 9f))
+                {
+                    val.StartCap = LineCap.Round; val.EndCap = LineCap.Round;
+                    g.DrawArc(val, cx - r, cy - r, r * 2f, r * 2f, 150f, Math.Max(2f, ratio * 240f));
+                }
             }
-            string bigText = big >= 1000 ? big.ToString("0") : big.ToString("0.0");
-
-            using (StringFormat sf = new StringFormat())
+            // 刻度
+            for (int i = 0; i <= 24; i++)
             {
-                sf.Alignment = StringAlignment.Near;
-                sf.LineAlignment = StringAlignment.Near;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-                using (SolidBrush bb = new SolidBrush(Ink))
-                    g.DrawString(bigText, _fBig, bb, new RectangleF(card.X + 22f, card.Y + 42f, 196f, 62f), sf);
-                float tw = 0;
-                try { tw = g.MeasureString(bigText, _fBig).Width; } catch { tw = 120f; }
-                using (SolidBrush ub = new SolidBrush(PhaseUnitColor()))
-                    g.DrawString("Mbps", _fUnit, ub, new PointF(card.X + 24f + Math.Min(tw, 190f), card.Y + 78f));
-                using (SolidBrush cb = new SolidBrush(Muted))
-                    g.DrawString(caption, _fSmall, cb, new RectangleF(card.X + 22f, card.Y + 116f, 260f, 20f), sf);
+                double deg = 150.0 + i * 10.0;
+                double rad = deg * Math.PI / 180.0;
+                bool major = (i % 4 == 0);
+                float r1 = r - (major ? 17f : 12f);
+                float r2 = r - 9f;
+                float x1 = cx + (float)Math.Cos(rad) * r1, y1 = cy + (float)Math.Sin(rad) * r1;
+                float x2 = cx + (float)Math.Cos(rad) * r2, y2 = cy + (float)Math.Sin(rad) * r2;
+                using (Pen tp = new Pen(Color.FromArgb(major ? 120 : 70, 71, 85, 105), major ? 1.5f : 1f))
+                    g.DrawLine(tp, x1, y1, x2, y2);
             }
+            // 指针
+            double na = (150.0 + 240.0 * ratio) * Math.PI / 180.0;
+            float nx = cx + (float)Math.Cos(na) * (r - 16f);
+            float ny = cy + (float)Math.Sin(na) * (r - 16f);
+            using (Pen np = new Pen(Color.FromArgb(235, capColor), 2.2f))
+            {
+                np.StartCap = LineCap.Round; np.EndCap = LineCap.Round;
+                g.DrawLine(np, cx, cy, nx, ny);
+            }
+            using (SolidBrush hub = new SolidBrush(Color.FromArgb(255, 255, 255, 255))) g.FillEllipse(hub, cx - 5f, cy - 5f, 10f, 10f);
+            using (SolidBrush hub2 = new SolidBrush(capColor)) g.FillEllipse(hub2, cx - 2.6f, cy - 2.6f, 5.2f, 5.2f);
 
-            // 右侧指标列
-            float rx = card.X + 300f;
-            float rw = card.Right - 22f - rx;
-            float y = card.Y + 16f;
+            bool hasSpeed = speed > 0.0001;
+            string bigText = hasSpeed ? (speed >= 1000 ? speed.ToString("0") : speed.ToString("0.0")) : "--";
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush bb = new SolidBrush(Ink))
+                g.DrawString(bigText, _fGauge, bb, new RectangleF(cx - 62f, cy + 5f, 124f, 32f), sf);
+            using (StringFormat uf = CenterFormat(true))
+            using (SolidBrush ub = new SolidBrush(capColor))
+                g.DrawString("Mbps", _fUnit, ub, new RectangleF(cx - 40f, cy + 34f, 80f, 15f), uf);
+            using (StringFormat cf = CenterFormat(true))
+            using (SolidBrush cb = new SolidBrush(Muted))
+                g.DrawString(cap, _fTiny, cb, new RectangleF(card.X + 8f, card.Bottom - 27f, 190f, 18f), cf);
+
+            // ---------------- 右侧：网络名称 + 服务器节点 + 四个指标卡
+            float rx = card.X + 198f;
+            float rw = card.Right - 18f - rx;
+            float hy = card.Y + 11f;
+            // 蓝色定位图标
+            using (SolidBrush pb = new SolidBrush(Color.FromArgb(255, 37, 99, 235)))
+            {
+                g.FillEllipse(pb, rx, hy + 2f, 11f, 11f);
+                g.FillPolygon(pb, new PointF[] { new PointF(rx + 1.2f, hy + 10.5f), new PointF(rx + 9.8f, hy + 10.5f), new PointF(rx + 5.5f, hy + 17f) });
+                using (SolidBrush wb = new SolidBrush(Color.White)) g.FillEllipse(wb, rx + 3.5f, hy + 5.5f, 4f, 4f);
+            }
+            string netName = string.IsNullOrEmpty(_networkName) ? "当前网络" : _networkName;
+            DrawEllipsis(g, netName, _fSmallB, Ink, new RectangleF(rx + 17f, hy - 1f, rw - 110f, 18f), StringAlignment.Near);
+            DrawEllipsis(g, "服务器节点：" + CurrentNodeSummary(), _fTiny, Muted, new RectangleF(rx + 17f, hy + 15f, rw - 110f, 16f), StringAlignment.Near);
+            DrawNodeButton(g);
+
+            float my = card.Y + 47f;
+            float cw = (rw - 10f) / 2f;
+            float ch = 54f;
             double dl = _done && _result != null ? _result.DownloadMbps : _snap.DownloadMbps;
-            double ul = _done && _result != null ? _result.UploadMbps : _snap.UploadMbps;
-            bool ulUnavailable = _done && _result != null && _result.UploadFailed;
+            double ul = _done && _result != null ? (_result.UploadFailed ? -1 : _result.UploadMbps) : _snap.UploadMbps;
             double ping = _done && _result != null ? _result.PingMs : _snap.PingMs;
             double jitter = _done && _result != null ? _result.JitterMs : _snap.JitterMs;
-            DrawMetricRow(g, rx, y, rw, "下载", (dl > 0.0001 ? dl.ToString("0.00") : "--") + " Mbps", AccentDeep); y += 36f;
-            DrawMetricRow(g, rx, y, rw, "上传", ulUnavailable ? "不可用" : ((ul > 0.0001 ? ul.ToString("0.00") : "--") + " Mbps"), UploadColor); y += 36f;
-            DrawMetricRow(g, rx, y, rw, "延迟", (ping > 0.0001 ? ping.ToString("0") + " ms" : "-- ms") + " · 抖动 " + (jitter > 0.0001 ? jitter.ToString("0.0") + " ms" : "--"), Muted);
+            double loss = _done && _result != null ? _result.LossPercent : 0;
+            bool ulFailed = _done && _result != null && _result.UploadFailed;
+
+            DrawMetricCard(g, new RectangleF(rx, my, cw, ch), "下载", 0, dl, dl > 0.0001, PeakOf(_downPts, dl), PeakSub(_downPts, dl, "峰值 "));
+            DrawMetricCard(g, new RectangleF(rx + cw + 10f, my, cw, ch), "上传", 1, ul, ul > 0.0001 && !ulFailed, ulFailed ? -1 : PeakOf(_upPts, ul), ulFailed ? "节点未返回数据" : PeakSub(_upPts, ul, "峰值 "));
+            string latSub = ping > 0.0001
+                ? (GetPingMin() > 0 ? "最小 " + GetPingMin().ToString("0.0") + " / 最大 " + GetPingMax().ToString("0.0") : "HTTP 首包 · 8 次采样")
+                : "HTTP 首包 TTFB";
+            DrawMetricCard(g, new RectangleF(rx, my + ch + 8f, cw, ch), "延迟", 2, ping, ping > 0.0001, 0, latSub);
+            DrawMetricCard(g, new RectangleF(rx + cw + 10f, my + ch + 8f, cw, ch), "抖动", 3, jitter, (_done && _result != null) || jitter > 0.0001, 0,
+                (_done && _result != null) ? "丢包 " + loss.ToString("0.0") + "%" : "相邻采样差值平均");
         }
 
-        private Color PhaseUnitColor()
+        private double GetPingMin()
         {
-            if (_running && _snap.Phase == "upload") return Color.FromArgb(255, 180, 83, 9);
-            return AccentDeep;
+            if (_done && _result != null) return _result.MinPingMs;
+            return 0;
+        }
+        private double GetPingMax()
+        {
+            if (_done && _result != null) return _result.MaxPingMs;
+            return 0;
+        }
+        private double pingMin { get { return GetPingMin(); } }
+        private double pingMax { get { return GetPingMax(); } }
+
+        private static double PeakOf(List<CurvePoint> pts, double final)
+        {
+            double m = final > 0 ? final : 0;
+            if (pts != null) for (int i = 0; i < pts.Count; i++) if (pts[i].Mbps > m) m = pts[i].Mbps;
+            return m;
         }
 
-        private void DrawMetricRow(Graphics g, float x, float y, float w, string label, string value, Color valueColor)
+        private static string PeakSub(List<CurvePoint> pts, double final, string prefix)
         {
+            double p = PeakOf(pts, final);
+            if (p <= 0.0001) return "等待测速";
+            return prefix + (p >= 1000 ? p.ToString("0") : p.ToString("0.0"));
+        }
+
+        private void DrawMetricCard(Graphics g, RectangleF r, string label, int kind, double value, bool available, double peak, string sub)
+        {
+            DrawMiniCard(g, r, false);
+            Color mc = kind == 0 ? DownloadColor() : (kind == 1 ? UpColor : (kind == 2 ? LatColor : JitColor));
+            using (SolidBrush dot = new SolidBrush(mc)) g.FillEllipse(dot, r.X + 12f, r.Y + 11f, 6f, 6f);
             using (SolidBrush lb = new SolidBrush(Muted))
-                g.DrawString(label, _fSmall, lb, new PointF(x, y + 3f));
-            DrawEllipsis(g, value, _fMetric, valueColor, new RectangleF(x + 42f, y, w - 42f, 25f), StringAlignment.Far);
+                g.DrawString(label, _fTiny, lb, new PointF(r.X + 22f, r.Y + 6f));
+            string rating; Color rc;
+            RatingOf(kind, available ? value : -1, out rating, out rc);
+            // 评级胶囊
+            float rw = 40f;
+            RectangleF chip = new RectangleF(r.Right - 10f - rw, r.Y + 6f, rw, 17f);
+            using (GraphicsPath gp = GlassUi.Round(chip, 8.5f))
+            using (SolidBrush cb = new SolidBrush(Color.FromArgb(32, rc)))
+                g.FillPath(cb, gp);
+            using (StringFormat cf = CenterFormat(true))
+            using (SolidBrush tb = new SolidBrush(rc))
+                g.DrawString(rating, _fTinyB, tb, chip, cf);
+
+            string val = available ? FormatSpeed(value) : "--";
+            Color vc = available ? Ink : Color.FromArgb(160, 100, 116, 139);
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap })
+            using (SolidBrush vb = new SolidBrush(vc))
+                g.DrawString(val, _fMetric, vb, new RectangleF(r.X + 11f, r.Y + 18f, 110f, 30f), sf);
+            float tw = 0;
+            try { tw = g.MeasureString(val, _fMetric).Width; } catch { tw = 70f; }
+            string unit = kind <= 1 ? "Mbps" : "ms";
+            using (StringFormat uf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap })
+            using (SolidBrush ub = new SolidBrush(Muted))
+                g.DrawString(unit, _fUnit, ub, new PointF(r.X + 14f + Math.Min(tw, 104f), r.Y + 31f));
+            DrawEllipsis(g, sub, _fTiny, Muted, new RectangleF(r.X + 86f, r.Y + 26f, r.Width - 96f, 18f), StringAlignment.Far);
         }
 
-        private void DrawChartCard(Graphics g)
+        private static string FormatSpeed(double v)
         {
-            RectangleF card = new RectangleF(24f, 250f, W - 48f, 178f);
-            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
-            using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString("实时速度曲线", _fH2, tb, new PointF(card.X + 18f, card.Y + 10f));
-            // 图例
-            float lx = card.Right - 164f;
-            using (SolidBrush db = new SolidBrush(AccentDeep)) g.FillEllipse(db, lx, card.Y + 17f, 8f, 8f);
-            using (SolidBrush dbt = new SolidBrush(Muted)) g.DrawString("下载", _fSmall, dbt, new PointF(lx + 12f, card.Y + 11f));
-            using (SolidBrush ub = new SolidBrush(UploadColor)) g.FillEllipse(ub, lx + 58f, card.Y + 17f, 8f, 8f);
-            using (SolidBrush ubt = new SolidBrush(Muted)) g.DrawString("上传", _fSmall, ubt, new PointF(lx + 70f, card.Y + 11f));
+            if (v <= 0.0001) return "--";
+            return v >= 100 ? v.ToString("0.0") : v.ToString("0.00");
+        }
 
-            RectangleF plot = new RectangleF(card.X + 48f, card.Y + 44f, card.Width - 68f, card.Height - 74f);
-            using (SolidBrush plotBg = new SolidBrush(Color.FromArgb(56, 255, 255, 255)))
-                g.FillRectangle(plotBg, plot);
-            using (Pen grid = new Pen(Color.FromArgb(46, 100, 116, 139), 0.8f))
+        private static void RatingOf(int kind, double value, out string text, out Color color)
+        {
+            if (value < 0 || double.IsNaN(value)) { text = "--"; color = Muted; return; }
+            if (kind == 0)
             {
-                for (int i = 0; i <= 4; i++)
-                {
-                    float yy = plot.Y + plot.Height * i / 4f;
-                    g.DrawLine(grid, plot.Left, yy, plot.Right, yy);
-                    if (i > 0 && i < 4) g.DrawLine(grid, plot.Left, yy, plot.Right, yy);
-                }
-                for (int i = 0; i <= 4; i++)
-                {
-                    float xx = plot.Left + plot.Width * i / 4f;
-                    g.DrawLine(grid, xx, plot.Top, xx, plot.Bottom);
-                }
+                if (value >= 200) { text = "优秀"; color = Color.FromArgb(255, 22, 163, 74); }
+                else if (value >= 50) { text = "良好"; color = Color.FromArgb(255, 37, 99, 235); }
+                else if (value >= 15) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); }
+                else { text = "较差"; color = Color.FromArgb(255, 220, 38, 38); }
             }
-
-            double maxSpeed = 0;
-            for (int i = 0; i < _downPts.Count; i++) if (_downPts[i].Mbps > maxSpeed) maxSpeed = _downPts[i].Mbps;
-            for (int i = 0; i < _upPts.Count; i++) if (_upPts[i].Mbps > maxSpeed) maxSpeed = _upPts[i].Mbps;
-            double maxScale = Math.Max(10.0, maxSpeed * 1.15);
-            // Y 轴刻度
-            using (SolidBrush yb = new SolidBrush(Muted))
-            using (StringFormat yf = new StringFormat())
+            else if (kind == 1)
             {
-                yf.Alignment = StringAlignment.Far;
-                yf.LineAlignment = StringAlignment.Center;
-                for (int i = 0; i <= 2; i++)
-                {
-                    double v = maxScale * (2 - i) / 2.0;
-                    g.DrawString(v.ToString(v >= 100 ? "0" : "0.0") + "M", _fTiny, yb, new RectangleF(card.X + 2f, plot.Y + plot.Height * i / 2f - 8f, 42f, 16f), yf);
-                }
+                if (value >= 50) { text = "优秀"; color = Color.FromArgb(255, 22, 163, 74); }
+                else if (value >= 15) { text = "良好"; color = Color.FromArgb(255, 37, 99, 235); }
+                else if (value >= 5) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); }
+                else { text = "较差"; color = Color.FromArgb(255, 220, 38, 38); }
             }
-            using (SolidBrush xb = new SolidBrush(Muted))
-            using (StringFormat xf = CenterFormat(true))
+            else if (kind == 2)
             {
-                for (int i = 0; i <= 4; i++)
-                {
-                    double sec = i * 2.5;
-                    g.DrawString(sec.ToString("0.#") + "s", _fTiny, xb, new RectangleF(plot.Left + plot.Width * i / 4f - 18f, plot.Bottom + 4f, 36f, 14f), xf);
-                }
-            }
-
-            bool hasData = _downPts.Count >= 2 || _upPts.Count >= 2;
-            if (!hasData)
-            {
-                string hint;
-                if (_running && _snap.Phase == "selecting") hint = "正在匹配附近的信通院官方测速节点并探测握手延迟…";
-                else if (_running && _snap.Phase == "latency") hint = "正在测量到官方节点的 TCP 握手延迟与抖动，稍后开始下载测速…";
-                else hint = "点击下方「开始测速」，实时曲线会显示在这里";
-                using (SolidBrush hb = new SolidBrush(Color.FromArgb(178, 71, 85, 105)))
-                using (StringFormat hf = CenterFormat(true))
-                    g.DrawString(hint, _fBody, hb, plot, hf);
+                if (value <= 20) { text = "优秀"; color = Color.FromArgb(255, 22, 163, 74); }
+                else if (value <= 50) { text = "良好"; color = Color.FromArgb(255, 37, 99, 235); }
+                else if (value <= 100) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); }
+                else { text = "较差"; color = Color.FromArgb(255, 220, 38, 38); }
             }
             else
             {
-                DrawCurve(g, plot, _upPts, UploadColor, maxScale);
-                DrawCurve(g, plot, _downPts, Accent, maxScale);
-            }
-
-            // 进度条
-            float progW = card.Width - 36f;
-            RectangleF track = new RectangleF(card.X + 18f, card.Bottom - 13f, progW, 4f);
-            using (GraphicsPath tp = GlassUi.Round(track, 2f))
-            using (SolidBrush tb2 = new SolidBrush(Color.FromArgb(40, 100, 116, 139)))
-                g.FillPath(tb2, tp);
-            double p = _done ? 100 : (_running ? Math.Max(0, Math.Min(100, _snap.Progress)) : 0);
-            if (p > 0.5)
-            {
-                RectangleF fill = new RectangleF(track.X, track.Y, Math.Max(4f, (float)(progW * p / 100.0)), track.Height);
-                using (GraphicsPath fp = GlassUi.Round(fill, 2f))
-                using (LinearGradientBrush fb = new LinearGradientBrush(track,
-                    Color.FromArgb(230, Accent), Color.FromArgb(230, UploadColor), 0f))
-                    g.FillPath(fb, fp);
-            }
-        }
-
-        private static void DrawCurve(Graphics g, RectangleF plot, List<CurvePoint> pts, Color color, double scale)
-        {
-            if (pts == null || pts.Count < 2) return;
-            // 只画最近 10.2 秒阶段数据（含 2s 预热），X 轴映射 0–10.2s；Y 轴与网格共用同一个 maxScale
-            double maxT = 10.2;
-            List<PointF> line = new List<PointF>();
-            for (int i = 0; i < pts.Count; i++)
-            {
-                double t = Math.Min(maxT, Math.Max(0, pts[i].T));
-                double v = Math.Max(0, pts[i].Mbps);
-                float x = plot.Left + (float)(plot.Width * t / maxT);
-                float y = plot.Bottom - (float)(plot.Height * Math.Min(1.0, v / scale));
-                line.Add(new PointF(x, y));
-            }
-            if (line.Count < 2) return;
-            using (GraphicsPath poly = new GraphicsPath())
-            {
-                poly.AddLines(line.ToArray());
-                using (Pen glow = new Pen(Color.FromArgb(48, color), 5.2f))
-                {
-                    glow.LineJoin = LineJoin.Round; glow.StartCap = LineCap.Round; glow.EndCap = LineCap.Round;
-                    g.DrawPath(glow, poly);
-                }
-                using (Pen pen = new Pen(Color.FromArgb(245, color), 2.1f))
-                {
-                    pen.LineJoin = LineJoin.Round; pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
-                    g.DrawPath(pen, poly);
-                }
-            }
-            PointF last = line[line.Count - 1];
-            using (SolidBrush dot = new SolidBrush(color))
-                g.FillEllipse(dot, last.X - 3f, last.Y - 3f, 6f, 6f);
-        }
-
-        private void DrawInfoCard(Graphics g)
-        {
-            RectangleF card = new RectangleF(24f, 440f, W - 48f, 124f);
-            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
-            float x = card.X + 18f;
-            float w = card.Width - 36f;
-            if (_error.Length > 0)
-            {
-                using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
-                    g.DrawString("测速失败", _fH2, tb, new PointF(x, card.Y + 12f));
-                if (!_running) DrawNodeButton(g);
-                using (SolidBrush eb = new SolidBrush(SoftInk))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.Trimming = StringTrimming.EllipsisWord;
-                    g.DrawString(_error + "。请检查网络连接后点击「重新测速」。", _fBody, eb, new RectangleF(x, card.Y + 42f, w, 68f), sf);
-                }
-                return;
-            }
-            if (_done && _result != null)
-            {
-                using (SolidBrush gb = new SolidBrush(Color.FromArgb(255, 21, 128, 61)))
-                    g.DrawString(_result.Grade, _fH2, gb, new PointF(x, card.Y + 11f));
-                bool nodeHover = _hoverKey == "nodebtn" || _pressedKey == "nodebtn";
-                DrawEllipsis(g, "测速节点：" + _result.Server + " · " + _result.FinishedAt.ToString("HH:mm:ss"), _fSmall, nodeHover ? AccentDeep : Muted,
-                    DoneNodeRect, StringAlignment.Far);
-                using (SolidBrush ab = new SolidBrush(SoftInk))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                    g.DrawString(_result.Advice, _fBody, ab, new RectangleF(x, card.Y + 42f, w, 54f), sf);
-                }
-                using (SolidBrush nb = new SolidBrush(Muted))
-                    g.DrawString("下载 " + _result.DownloadMbps.ToString("0.00") + " Mbps · 上传 " + (_result.UploadFailed ? "不可用" : _result.UploadMbps.ToString("0.00") + " Mbps")
-                        + " · 延迟 " + _result.PingMs.ToString("0.0") + " ms · 抖动 " + _result.JitterMs.ToString("0.0") + " ms · 失败率 " + _result.LossPercent.ToString("0.0") + "%",
-                        _fSmall, nb, new RectangleF(x, card.Bottom - 28f, w, 18f), new StringFormat() { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
-                return;
-            }
-            using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString("信通院官方测速节点", _fH2, tb, new PointF(x, card.Y + 10f));
-            if (!_running) DrawNodeButton(g);
-            string nodeLine = "当前节点：" + CurrentNodeSummary();
-            string line2 = _running
-                ? "正在测速，请保持网络空闲，不要同时下载或观看视频…"
-                : "算法：官方推荐 + 延迟优选 · 2s 预热 + 8s 稳态 · 250ms 采样 / 1s 滑动窗口";
-            string line3 = "说明：测速约消耗 1GB 级流量；仅使用信通院官方节点与官方测速协议，不上报结果。";
-            using (SolidBrush b1 = new SolidBrush(SoftInk))
-            using (SolidBrush b2 = new SolidBrush(Muted))
-            using (StringFormat sf = new StringFormat())
-            {
-                sf.Trimming = StringTrimming.EllipsisCharacter;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-                g.DrawString(nodeLine, _fSmallB, b1, new RectangleF(x, card.Y + 38f, w, 20f), sf);
-                g.DrawString(line2, _fSmall, b2, new RectangleF(x, card.Y + 59f, w, 20f), sf);
-                g.DrawString(line3, _fSmall, b2, new RectangleF(x, card.Y + 80f, w, 20f), sf);
+                if (value <= 5) { text = "优秀"; color = Color.FromArgb(255, 22, 163, 74); }
+                else if (value <= 15) { text = "良好"; color = Color.FromArgb(255, 37, 99, 235); }
+                else if (value <= 30) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); }
+                else { text = "较差"; color = Color.FromArgb(255, 220, 38, 38); }
             }
         }
 
@@ -925,134 +1009,272 @@ namespace PeripheralBattery
             }
             using (StringFormat sf = CenterFormat(true))
             using (SolidBrush tb = new SolidBrush(AccentDeep))
-                g.DrawString("切换节点", _fSmallB, tb, r, sf);
+                g.DrawString("切换节点", _fTinyB, tb, r, sf);
         }
 
-        private void DrawNodePicker(Graphics g)
+        // ------------------------------------------------------------------ 双走势图
+
+        private static double ChartMax(double max)
         {
-            RectangleF full = new RectangleF(0, 0, W, H);
-            using (SolidBrush veil = new SolidBrush(Color.FromArgb(118, 15, 23, 42)))
-                g.FillRectangle(veil, full);
+            double need = Math.Max(10.0, max * 1.15);
+            double[] steps = new double[] { 10, 20, 50, 100, 200, 300, 500, 800, 1000, 1500, 2000, 2500, 5000, 10000 };
+            for (int i = 0; i < steps.Length; i++) if (steps[i] >= need) return steps[i];
+            return Math.Ceiling(need / 1000.0) * 1000.0;
+        }
 
-            RectangleF p = PickerPanelRect;
-            using (GraphicsPath panel = GlassUi.Round(p, 20f))
+        private void DrawCharts(Graphics g)
+        {
+            float y = 254f, h = 160f;
+            float cw = (W - 48f - 10f) / 2f;
+            DrawTrendCard(g, new RectangleF(24f, y, cw, h), false);
+            DrawTrendCard(g, new RectangleF(24f + cw + 10f, y, cw, h), true);
+        }
+
+        private void DrawTrendCard(Graphics g, RectangleF card, bool upload)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 50, 6f);
+            Color cc = upload ? UpColor : DownloadColor();
+            List<CurvePoint> pts = upload ? _upPts : _downPts;
+            double value = upload
+                ? (_done && _result != null ? (_result.UploadFailed ? 0 : _result.UploadMbps) : _snap.UploadMbps)
+                : (_done && _result != null ? _result.DownloadMbps : _snap.DownloadMbps);
+            double peak = PeakOf(pts, value);
+            double avg = 0;
+            if (pts.Count > 0)
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(248, 248, 251, 255)))
-                    g.FillPath(b, panel);
-                using (Pen edge = new Pen(Color.FromArgb(190, 255, 255, 255), 1.4f))
-                    g.DrawPath(edge, panel);
-                using (Pen outline = new Pen(Color.FromArgb(70, Accent), 1f))
-                    g.DrawPath(outline, panel);
+                for (int i = 0; i < pts.Count; i++) avg += pts[i].Mbps;
+                avg /= pts.Count;
             }
+            if (value > 0 && pts.Count == 0) avg = value;
 
-            float x = p.X + 20f;
+            using (SolidBrush db = new SolidBrush(cc)) g.FillEllipse(db, card.X + 16f, card.Y + 14f, 8f, 8f);
+            using (StringFormat nw = new StringFormat { FormatFlags = StringFormatFlags.NoWrap })
             using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString("选择信通院官方节点", _fH2, tb, new PointF(x, p.Y + 14f));
-            CaictNodeSelection infoSel = _pickerSelection != null ? _pickerSelection : _lastSelection;
-            string sub;
-            if (_pickerLoading) sub = "正在识别本机线路并探测附近官方节点…";
-            else if (infoSel != null && !string.IsNullOrEmpty(infoSel.Ip))
-                sub = "本机 " + infoSel.Ip + " · " + infoSel.Province + " " + infoSel.City + " " + infoSel.Oper + " · 按实测 TCP 握手延迟排序";
-            else sub = "按本机线路匹配 + TCP 握手延迟优选，仅显示可达的官方节点";
-            DrawEllipsis(g, sub, _fSmall, Muted, new RectangleF(x, p.Y + 40f, p.Width - 78f, 20f), StringAlignment.Near);
+                g.DrawString(upload ? "上传速度走势" : "下载速度走势", _fH2, tb, new PointF(card.X + 29f, card.Y + 8f));
+            DrawEllipsis(g, "Mbps", _fTiny, Muted, new RectangleF(card.Right - 52f, card.Y + 10f, 36f, 16f), StringAlignment.Far);
+            string stat = peak > 0.0001 ? "峰值 " + FormatSpeed(peak) + " · 均值 " + FormatSpeed(avg) : "等待测速";
+            DrawEllipsis(g, stat, _fTiny, Muted, new RectangleF(card.X + 16f, card.Y + 27f, card.Width - 32f, 15f), StringAlignment.Near);
 
-            // 关闭按钮
-            RectangleF cr = PickerCloseRect;
-            bool closeHover = _hoverKey == "pickerclose" || _pressedKey == "pickerclose";
-            using (GraphicsPath cp = GlassUi.Round(cr, cr.Width / 2f))
-            using (SolidBrush cb = new SolidBrush(Color.FromArgb(closeHover ? 230 : 180, 226, 232, 240)))
-                g.FillPath(cb, cp);
-            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.8f))
+            RectangleF plot = new RectangleF(card.X + 16f, card.Y + 46f, card.Width - 32f, card.Height - 72f);
+            // 网格：4 条水平虚线（含底线）+ 5 条竖向虚线
+            using (Pen grid = new Pen(Color.FromArgb(54, 100, 116, 139), 0.8f))
             {
-                xp.StartCap = LineCap.Round; xp.EndCap = LineCap.Round;
-                float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
-                g.DrawLine(xp, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
-                g.DrawLine(xp, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
+                grid.DashStyle = DashStyle.Dash;
+                grid.DashPattern = new float[] { 3f, 4f };
+                for (int i = 0; i <= 3; i++)
+                {
+                    float yy = plot.Bottom - plot.Height * i / 3f;
+                    g.DrawLine(grid, plot.Left, yy, plot.Right, yy);
+                }
+                for (int i = 0; i <= 4; i++)
+                {
+                    float xx = plot.Left + plot.Width * i / 4f;
+                    g.DrawLine(grid, xx, plot.Top, xx, plot.Bottom);
+                }
+            }
+            using (SolidBrush xb = new SolidBrush(Muted))
+            using (StringFormat xf = CenterFormat(true))
+            {
+                string[] labels = new string[] { "0s", "2.5s", "5s", "7.5s", "10s" };
+                for (int i = 0; i < labels.Length; i++)
+                    g.DrawString(labels[i], _fTiny, xb, new RectangleF(plot.Left + plot.Width * i / 4f - 20f, plot.Bottom + 4f, 40f, 14f), xf);
             }
 
-            if (_pickerLoading)
+            if (pts.Count >= 2)
             {
-                RectangleF titleBox = new RectangleF(p.X + 30f, p.Y + 206f, p.Width - 60f, 34f);
-                using (SolidBrush b = new SolidBrush(SoftInk))
-                using (StringFormat sf = CenterFormat(true))
-                    g.DrawString("正在探测附近信通院官方节点延迟…", _fH2, b, titleBox, sf);
-                using (SolidBrush b2 = new SolidBrush(Muted))
-                using (StringFormat sf2 = CenterFormat(true))
-                    g.DrawString("首次打开约需 1–2 秒；只用信通院官方接口识别线路与匹配节点，不会扫描全网。", _fSmall, b2,
-                        new RectangleF(p.X + 46f, p.Y + 250f, p.Width - 92f, 24f), sf2);
-                return;
+                double scale = ChartMax(peak);
+                DrawAreaCurve(g, plot, pts, cc, scale);
             }
-
-            // 自动选择行
-            DrawPickerRow(g, 0, null, true, _pref == null || !_pref.IsManual);
-
-            int cnt = _pickerSelection != null && _pickerSelection.Candidates != null ? Math.Min(8, _pickerSelection.Candidates.Count) : 0;
-            for (int i = 0; i < cnt; i++)
+            else
             {
-                CaictNode n = _pickerSelection.Candidates[i];
-                bool selected = _pref != null && _pref.IsManual
-                    && string.Equals(_pref.Host, n.Host, StringComparison.OrdinalIgnoreCase) && _pref.Port == n.Port;
-                DrawPickerRow(g, i + 1, n, false, selected);
+                string hint;
+                if (upload)
+                {
+                    if (_running && (_snap.Phase == "selecting" || _snap.Phase == "latency")) hint = "选择节点并测量延迟后开始上传测速";
+                    else if (_running && _snap.Phase == "download") hint = "下载测速完成后开始上传测速";
+                    else if (_done && _result != null && _result.UploadFailed) hint = "上传测速不可用：" + _result.UploadNote;
+                    else if (_error.Length > 0) hint = "等待重新测速";
+                    else hint = "开始测速后，这里显示上传速度走势";
+                }
+                else
+                {
+                    if (_running && _snap.Phase == "selecting") hint = "正在按归属分档探测官方节点并优选最优节点…";
+                    else if (_running && _snap.Phase == "latency") hint = "正在测量 HTTP 首包延迟与抖动，随后开始下载测速…";
+                    else if (_error.Length > 0) hint = "等待重新测速";
+                    else hint = "开始测速后，这里显示下载速度走势";
+                }
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(170, 71, 85, 105)))
+                using (StringFormat hf = CenterFormat(true))
+                    g.DrawString(hint, _fSmall, hb, plot, hf);
             }
-
-            if (_pickerError.Length > 0 && cnt == 0)
-            {
-                using (SolidBrush eb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
-                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisWord })
-                    g.DrawString("节点探测失败：" + _pickerError + "。可检查网络后重新打开本面板。", _fBody, eb,
-                        new RectangleF(p.X + 28f, p.Y + 130f, p.Width - 56f, 80f), sf);
-            }
-            using (SolidBrush fb = new SolidBrush(Muted))
-            using (StringFormat sf = CenterFormat(true))
-                g.DrawString("仅显示附近延迟最低的官方节点（最多 8 个） · 点击即可切换，Esc 返回", _fTiny, fb,
-                    new RectangleF(p.X + 16f, p.Bottom - 32f, p.Width - 32f, 20f), sf);
         }
 
-        private void DrawPickerRow(Graphics g, int rowIndex, CaictNode node, bool autoRow, bool selected)
+        private static void DrawAreaCurve(Graphics g, RectangleF plot, List<CurvePoint> pts, Color color, double scale)
         {
-            RectangleF r = PickerRowRect(rowIndex);
-            string key = "pick:" + rowIndex;
-            bool hover = _hoverKey == key;
-            bool pressed = _pressedKey == key;
-            if (pressed) r = new RectangleF(r.X, r.Y + 1f, r.Width, r.Height - 1f);
-            using (GraphicsPath gp = GlassUi.Round(r, 12f))
+            const double maxT = 10.2;
+            List<PointF> line = new List<PointF>();
+            for (int i = 0; i < pts.Count; i++)
             {
-                Color bg = selected ? Color.FromArgb(58, Accent) : (hover ? Color.FromArgb(34, Accent) : Color.FromArgb(150, 255, 255, 255));
-                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
-                using (Pen pen = new Pen(Color.FromArgb(selected ? 175 : (hover ? 120 : 55), selected || hover ? Accent : Color.FromArgb(100, 116, 139)), selected ? 1.3f : 1f))
-                    g.DrawPath(pen, gp);
+                double t = Math.Max(0, Math.Min(maxT, pts[i].T));
+                double v = Math.Max(0, pts[i].Mbps);
+                float x = plot.Left + (float)(plot.Width * t / maxT);
+                float y = plot.Bottom - (float)(plot.Height * Math.Min(1.0, v / scale));
+                line.Add(new PointF(x, y));
             }
-            float x = r.X + 14f;
-            if (selected)
+            if (line.Count < 2) return;
+            PointF[] arr = line.ToArray();
+            // 面积渐变
+            using (GraphicsPath area = new GraphicsPath())
             {
-                using (SolidBrush dot = new SolidBrush(Accent)) g.FillEllipse(dot, x - 5f, r.Y + 16f, 7f, 7f);
-                x += 5f;
+                PointF[] poly = new PointF[arr.Length + 2];
+                Array.Copy(arr, poly, arr.Length);
+                poly[arr.Length] = new PointF(arr[arr.Length - 1].X, plot.Bottom);
+                poly[arr.Length + 1] = new PointF(arr[0].X, plot.Bottom);
+                area.AddPolygon(poly);
+                using (LinearGradientBrush ab = new LinearGradientBrush(
+                    new PointF(0, plot.Top), new PointF(0, plot.Bottom + 1f),
+                    Color.FromArgb(92, color), Color.FromArgb(6, color)))
+                    g.FillPath(ab, area);
             }
-            if (autoRow)
+            using (GraphicsPath polyLine = new GraphicsPath())
             {
-                using (SolidBrush tb = new SolidBrush(Ink))
-                    g.DrawString("自动选择（官方推荐 · 本机同运营商优先）", _fSmallB, tb, new PointF(x, r.Y + 5f));
-                DrawEllipsis(g, "优先本省本机同运营商，其次附近同运营商 / 本省节点，同档取握手延迟最低的可达节点", _fTiny, Muted,
-                    new RectangleF(x, r.Y + 23f, r.Width - 100f, 15f), StringAlignment.Near);
-                if (selected)
-                    DrawEllipsis(g, "当前使用", _fTiny, AccentDeep, new RectangleF(r.Right - 84f, r.Y + 12f, 72f, 16f), StringAlignment.Far);
-                return;
+                polyLine.AddLines(arr);
+                using (Pen glow = new Pen(Color.FromArgb(44, color), 5f))
+                {
+                    glow.LineJoin = LineJoin.Round; glow.StartCap = LineCap.Round; glow.EndCap = LineCap.Round;
+                    g.DrawPath(glow, polyLine);
+                }
+                using (Pen pen = new Pen(Color.FromArgb(246, color), 2.1f))
+                {
+                    pen.LineJoin = LineJoin.Round; pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                    g.DrawPath(pen, polyLine);
+                }
             }
-            if (node == null) return;
+            PointF last = arr[arr.Length - 1];
+            using (SolidBrush wb = new SolidBrush(Color.FromArgb(230, 255, 255, 255))) g.FillEllipse(wb, last.X - 5f, last.Y - 5f, 10f, 10f);
+            using (SolidBrush dot = new SolidBrush(color)) g.FillEllipse(dot, last.X - 3f, last.Y - 3f, 6f, 6f);
+        }
+
+        // ------------------------------------------------------------------ 传输时间估算
+
+        private static string FormatSeconds(double sec)
+        {
+            if (double.IsNaN(sec) || double.IsInfinity(sec) || sec <= 0) return "--";
+            if (sec < 1) return sec.ToString("0.0") + " 秒";
+            if (sec < 60) return Math.Round(sec).ToString("0") + " 秒";
+            if (sec < 3600) return (sec / 60.0).ToString("0.0") + " 分钟";
+            return (sec / 3600.0).ToString("0.0") + " 小时";
+        }
+
+        private void DrawEstimate(Graphics g)
+        {
+            RectangleF card = new RectangleF(24f, 424f, W - 48f, 80f);
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 50, 6f);
             using (SolidBrush tb = new SolidBrush(Ink))
-                g.DrawString(node.DisplayName, _fSmallB, tb, new PointF(x, r.Y + 5f));
-            DrawEllipsis(g, node.RegionText, _fTiny, Muted, new RectangleF(x, r.Y + 23f, r.Width - 100f, 15f), StringAlignment.Near);
-            Color pingColor;
-            if (node.PingMs <= 20) pingColor = Color.FromArgb(255, 21, 128, 61);
-            else if (node.PingMs <= 50) pingColor = AccentDeep;
-            else pingColor = Color.FromArgb(255, 180, 83, 9);
-            string pingText = node.PingMs >= 0 ? node.PingMs + " ms" : "--";
-            DrawEllipsis(g, pingText, _fSmallB, pingColor, new RectangleF(r.Right - 86f, r.Y + 8f, 74f, 22f), StringAlignment.Far);
+                g.DrawString("传输时间估算", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "按十进制 1GB = 1000MB 计算的理论估算，不含协议开销与网络波动", _fTiny, Muted,
+                new RectangleF(card.X + 130f, card.Y + 11f, card.Width - 148f, 16f), StringAlignment.Far);
+
+            double dl = _done && _result != null ? _result.DownloadMbps : _snap.DownloadMbps;
+            double ul = _done && _result != null ? (_result.UploadFailed ? 0 : _result.UploadMbps) : _snap.UploadMbps;
+            double downSec = dl > 0.0001 ? 1000.0 * 8.0 / dl : 0;
+            double upSec = ul > 0.0001 ? 100.0 * 8.0 / ul : 0;
+            float colW = (card.Width - 44f) / 2f;
+            DrawEstimateColumn(g, new RectangleF(card.X + 18f, card.Y + 30f, colW, 44f), "下载 1 GB 文件", FormatSeconds(downSec), DownloadColor());
+            using (SolidBrush sep = new SolidBrush(Color.FromArgb(42, 100, 116, 139)))
+                g.FillRectangle(sep, card.X + 18f + colW + 12f, card.Y + 32f, 1f, 36f);
+            DrawEstimateColumn(g, new RectangleF(card.X + 18f + colW + 24f, card.Y + 30f, colW - 12f, 44f), "上传 100 MB 文件", FormatSeconds(upSec), UpColor);
         }
 
-        private void DrawButtons(Graphics g)
+        private void DrawEstimateColumn(Graphics g, RectangleF r, string label, string value, Color dotColor)
         {
-            // 主按钮
+            using (SolidBrush db = new SolidBrush(dotColor)) g.FillEllipse(db, r.X + 1f, r.Y + 11f, 6f, 6f);
+            using (SolidBrush lb = new SolidBrush(Muted))
+                g.DrawString(label, _fSmall, lb, new PointF(r.X + 13f, r.Y + 4f));
+            using (SolidBrush vb = new SolidBrush(Ink))
+                g.DrawString(value, _fEstimate, vb, new PointF(r.X + 12f, r.Y + 17f));
+        }
+
+        // ------------------------------------------------------------------ 评级 / 安全信息卡
+
+        private void DrawInfo(Graphics g)
+        {
+            RectangleF card = new RectangleF(24f, 514f, W - 48f, 106f);
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 50, 6f);
+            float leftW = card.Width - 238f;
+            float x = card.X + 18f;
+
+            if (_error.Length > 0 && !_running)
+            {
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
+                    g.DrawString("测速失败", _fH2, tb, new PointF(x, card.Y + 10f));
+                using (SolidBrush eb = new SolidBrush(SoftInk))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.Word })
+                    g.DrawString(_error + "。请检查网络连接或切换官方节点后点击「重新测速」。", _fBody, eb, new RectangleF(x, card.Y + 34f, leftW, 44f), sf);
+                DrawEllipsis(g, "当前网络：" + (string.IsNullOrEmpty(_networkName) ? "当前网络" : _networkName) + " · 节点：" + CurrentNodeSummary(), _fTiny, Muted,
+                    new RectangleF(x, card.Bottom - 24f, leftW, 18f), StringAlignment.Near);
+            }
+            else if (_done && _result != null)
+            {
+                using (SolidBrush gb = new SolidBrush(DownloadGradeColor()))
+                    g.DrawString(_result.Grade, _fH2, gb, new PointF(x, card.Y + 9f));
+                DrawEllipsis(g, _result.FinishedAt.ToString("HH:mm:ss") + " · " + (_result.NodeAuto ? "自动优选" : "手动指定"),
+                    _fTiny, Muted, new RectangleF(card.X + leftW - 140f, card.Y + 12f, 148f, 16f), StringAlignment.Far);
+                using (SolidBrush ab = new SolidBrush(SoftInk))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.Word })
+                    g.DrawString(_result.Advice, _fBody, ab, new RectangleF(x, card.Y + 33f, leftW, 42f), sf);
+                DrawEllipsis(g, "测速节点：" + _result.Server + " · 延迟/抖动由 HTTP 首包采样统计", _fTiny, Muted,
+                    new RectangleF(x, card.Bottom - 24f, leftW, 18f), StringAlignment.Near);
+            }
+            else
+            {
+                string title;
+                Color tc;
+                if (_running)
+                {
+                    if (_snap.Phase == "selecting") { title = "正在优选最优官方节点"; tc = Color.FromArgb(255, 67, 56, 202); }
+                    else if (_snap.Phase == "latency") { title = "正在测量 HTTP 首包延迟与抖动"; tc = Color.FromArgb(255, 14, 116, 144); }
+                    else if (_snap.Phase == "download") { title = "正在测速 · 下载阶段"; tc = DownloadColor(); }
+                    else if (_snap.Phase == "upload") { title = "正在测速 · 上传阶段"; tc = UpColor; }
+                    else { title = "正在准备测速"; tc = AccentDeep; }
+                }
+                else if (_idleStatus.Length > 0) { title = _idleStatus; tc = Muted; }
+                else { title = "准备就绪 · 信通院官方节点"; tc = AccentDeep; }
+                using (SolidBrush tb = new SolidBrush(tc))
+                    g.DrawString(title, _fH2, tb, new PointF(x, card.Y + 9f));
+                string line1 = _running
+                    ? (_snap.Status.Length > 0 ? _snap.Status : "保持网络空闲，正在按官方协议测速…")
+                    : "自动选点：本省同运营商优先 → TCP 探测 → 前 6 候选 HTTP 首包测速 → 最优节点";
+                using (SolidBrush b1 = new SolidBrush(SoftInk))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(line1, _fBody, b1, new RectangleF(x, card.Y + 34f, leftW, 20f), sf);
+                DrawEllipsis(g, "当前节点：" + CurrentNodeSummary(), _fSmallB, SoftInk, new RectangleF(x, card.Y + 57f, leftW, 18f), StringAlignment.Near);
+                DrawEllipsis(g, "说明：测速约消耗 1GB 级流量；仅使用信通院官方节点与官方协议，不上报测速结果或真实设备信息。", _fTiny, Muted,
+                    new RectangleF(x, card.Bottom - 24f, leftW, 18f), StringAlignment.Near);
+            }
+
+            // 右侧安全与选点信息
+            float sx = card.Right - 216f;
+            using (SolidBrush sep = new SolidBrush(Color.FromArgb(40, 100, 116, 139)))
+                g.FillRectangle(sep, sx - 10f, card.Y + 12f, 1f, card.Height - 24f);
+            using (SolidBrush hb = new SolidBrush(Ink))
+                g.DrawString("安全与选点", _fTinyB, hb, new PointF(sx, card.Y + 10f));
+            DrawBadgeLine(g, sx, card.Y + 27f, Color.FromArgb(255, 22, 163, 74), "节点：归属分档 + HTTP 首包优选");
+            DrawBadgeLine(g, sx, card.Y + 46f, Color.FromArgb(255, 37, 99, 235), "传输：控制面 HTTPS / TLS 1.2+");
+            DrawBadgeLine(g, sx, card.Y + 65f, Color.FromArgb(255, 124, 58, 237), "加密：HMAC 签名 · AES-256 缓存");
+            DrawEllipsis(g, "仅公网官方节点 · 校验节点合法性", _fTiny, Muted, new RectangleF(sx + 11f, card.Y + 85f, 190f, 14f), StringAlignment.Near);
+        }
+
+        private void DrawBadgeLine(Graphics g, float x, float y, Color dotColor, string text)
+        {
+            using (SolidBrush db = new SolidBrush(dotColor)) g.FillEllipse(db, x, y + 4f, 6f, 6f);
+            DrawEllipsis(g, text, _fTiny, SoftInk, new RectangleF(x + 11f, y - 2f, 190f, 17f), StringAlignment.Near);
+        }
+
+        // ------------------------------------------------------------------ 底部按钮与提示
+
+        private void DrawFooter(Graphics g)
+        {
             RectangleF sb = StartRect;
             bool startHover = _hoverKey == "start";
             bool startPressed = _pressedKey == "start";
@@ -1061,17 +1283,27 @@ namespace PeripheralBattery
             Color c2 = _running ? Color.FromArgb(220, 38, 38) : AccentDeep;
             DrawPillButton(g, sb, startText, c1, c2, startHover, startPressed, true);
 
-            // 复制结果按钮
             if (_done && _result != null)
             {
                 RectangleF cb = CopyRect;
-                bool copyHover = _hoverKey == "copy";
-                DrawPillButton(g, cb, _copied ? "已复制结果" : "复制结果", Color.FromArgb(240, 255, 255, 255), Color.FromArgb(230, 255, 255, 255), copyHover, _pressedKey == "copy", false);
+                DrawPillButton(g, cb, _copied ? "已复制结果" : "复制结果", Color.FromArgb(240, 255, 255, 255), Color.FromArgb(230, 255, 255, 255),
+                    _hoverKey == "copy", _pressedKey == "copy", false);
             }
+            RectangleF gb = GuideRect;
+            bool guideHover = _hoverKey == "guide";
+            using (GraphicsPath gp = GlassUi.Round(gb, gb.Height / 2f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(guideHover ? 235 : 170, 255, 255, 255))) g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(guideHover ? 150 : 90, 100, 116, 139), 1f)) g.DrawPath(p, gp);
+            }
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush tb = new SolidBrush(SoftInk))
+                g.DrawString("测速指南", _fTinyB, tb, gb, sf);
+
             using (SolidBrush hint = new SolidBrush(Muted))
-                g.DrawString("测速节点：中国信通院 · 全球网测官方节点", _fSmall, hint, new PointF(26f, H - 50f));
+                g.DrawString("测速节点：中国信通院 · 全球网测官方节点", _fSmall, hint, new PointF(26f, H - 52f));
             using (SolidBrush hint2 = new SolidBrush(Color.FromArgb(185, 71, 85, 105)))
-                g.DrawString("Esc 关闭 · 回车开始/停止", _fTiny, hint2, new PointF(26f, H - 28f));
+                g.DrawString("Esc 关闭 · 回车开始/停止 · 自动选择最优节点", _fTiny, hint2, new PointF(26f, H - 30f));
         }
 
         private void DrawPillButton(Graphics g, RectangleF r, string text, Color c1, Color c2, bool hover, bool pressed, bool primary)
@@ -1102,6 +1334,198 @@ namespace PeripheralBattery
         {
             if (t <= 0f) return c;
             return Color.FromArgb(c.A, (int)Math.Min(255, c.R + (255 - c.R) * t), (int)Math.Min(255, c.G + (255 - c.G) * t), (int)Math.Min(255, c.B + (255 - c.B) * t));
+        }
+
+        // ------------------------------------------------------------------ 节点面板
+
+        private void DrawNodePicker(Graphics g)
+        {
+            RectangleF full = new RectangleF(0, 0, W, H);
+            using (SolidBrush veil = new SolidBrush(Color.FromArgb(118, 15, 23, 42)))
+                g.FillRectangle(veil, full);
+
+            RectangleF p = PickerPanelRect;
+            using (GraphicsPath panel = GlassUi.Round(p, 20f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(248, 248, 251, 255)))
+                    g.FillPath(b, panel);
+                using (Pen edge = new Pen(Color.FromArgb(190, 255, 255, 255), 1.4f))
+                    g.DrawPath(edge, panel);
+                using (Pen outline = new Pen(Color.FromArgb(70, Accent), 1f))
+                    g.DrawPath(outline, panel);
+            }
+
+            float x = p.X + 20f;
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("选择信通院官方节点", _fH2, tb, new PointF(x, p.Y + 14f));
+            CaictNodeSelection infoSel = _pickerSelection != null ? _pickerSelection : _lastSelection;
+            string sub;
+            if (_pickerLoading) sub = "正在识别本机线路、探测候选节点并测量 HTTP 首包延迟…";
+            else if (infoSel != null && !string.IsNullOrEmpty(infoSel.Ip))
+                sub = "本机 " + infoSel.Ip + " · " + infoSel.Province + " " + infoSel.City + " " + infoSel.Oper + " · 归属分档 + HTTP 首包延迟排序";
+            else sub = "按归属分档 + HTTP 首包延迟优选，仅显示可达的官方节点";
+            DrawEllipsis(g, sub, _fSmall, Muted, new RectangleF(x, p.Y + 40f, p.Width - 78f, 20f), StringAlignment.Near);
+
+            RectangleF cr = PickerCloseRect;
+            bool closeHover = _hoverKey == "pickerclose" || _pressedKey == "pickerclose";
+            using (GraphicsPath cp = GlassUi.Round(cr, cr.Width / 2f))
+            using (SolidBrush cb = new SolidBrush(Color.FromArgb(closeHover ? 230 : 180, 226, 232, 240)))
+                g.FillPath(cb, cp);
+            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.8f))
+            {
+                xp.StartCap = LineCap.Round; xp.EndCap = LineCap.Round;
+                float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
+                g.DrawLine(xp, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
+                g.DrawLine(xp, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
+            }
+
+            if (_pickerLoading)
+            {
+                RectangleF titleBox = new RectangleF(p.X + 30f, p.Y + 206f, p.Width - 60f, 34f);
+                using (SolidBrush b = new SolidBrush(SoftInk))
+                using (StringFormat sf = CenterFormat(true))
+                    g.DrawString("正在探测附近信通院官方节点…", _fH2, b, titleBox, sf);
+                using (SolidBrush b2 = new SolidBrush(Muted))
+                using (StringFormat sf2 = CenterFormat(true))
+                    g.DrawString("先按归属分档，再做 TCP 探测与前 6 候选 HTTP 首包测速；仅使用信通院官方接口与内置节点表。", _fSmall, b2,
+                        new RectangleF(p.X + 36f, p.Y + 250f, p.Width - 72f, 24f), sf2);
+                return;
+            }
+
+            DrawPickerRow(g, 0, null, true, _pref == null || !_pref.IsManual);
+            int cnt = _pickerSelection != null && _pickerSelection.Candidates != null ? Math.Min(8, _pickerSelection.Candidates.Count) : 0;
+            for (int i = 0; i < cnt; i++)
+            {
+                CaictNode n = _pickerSelection.Candidates[i];
+                bool selected = _pref != null && _pref.IsManual
+                    && string.Equals(_pref.Host, n.Host, StringComparison.OrdinalIgnoreCase) && _pref.Port == n.Port;
+                DrawPickerRow(g, i + 1, n, false, selected);
+            }
+            if (_pickerError.Length > 0 && cnt == 0)
+            {
+                using (SolidBrush eb = new SolidBrush(Color.FromArgb(255, 185, 28, 28)))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.Word })
+                    g.DrawString("节点探测失败：" + _pickerError + "。可检查网络后重新打开本面板。", _fBody, eb,
+                        new RectangleF(p.X + 28f, p.Y + 130f, p.Width - 56f, 80f), sf);
+            }
+            using (SolidBrush fb = new SolidBrush(Muted))
+            using (StringFormat sf = CenterFormat(true))
+                g.DrawString("附近延迟最低的官方节点（最多 8 个）· 控制通道 TLS 1.2 · HMAC 签名 · AES-256 本地缓存 · Esc 返回", _fTiny, fb,
+                    new RectangleF(p.X + 12f, p.Bottom - 30f, p.Width - 24f, 20f), sf);
+        }
+
+        private void DrawPickerRow(Graphics g, int rowIndex, CaictNode node, bool autoRow, bool selected)
+        {
+            RectangleF r = PickerRowRect(rowIndex);
+            string key = "pick:" + rowIndex;
+            bool hover = _hoverKey == key;
+            bool pressed = _pressedKey == key;
+            if (pressed) r = new RectangleF(r.X, r.Y + 1f, r.Width, r.Height - 1f);
+            using (GraphicsPath gp = GlassUi.Round(r, 12f))
+            {
+                Color bg = selected ? Color.FromArgb(58, Accent) : (hover ? Color.FromArgb(34, Accent) : Color.FromArgb(150, 255, 255, 255));
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                using (Pen pen = new Pen(Color.FromArgb(selected ? 175 : (hover ? 120 : 55), selected || hover ? Accent : Color.FromArgb(100, 116, 139)), selected ? 1.3f : 1f))
+                    g.DrawPath(pen, gp);
+            }
+            float x = r.X + 14f;
+            if (selected)
+            {
+                using (SolidBrush dot = new SolidBrush(Accent)) g.FillEllipse(dot, x - 5f, r.Y + 16f, 7f, 7f);
+                x += 5f;
+            }
+            if (autoRow)
+            {
+                using (SolidBrush tb = new SolidBrush(Ink))
+                    g.DrawString("自动选择最优节点（归属分档 + HTTP 首包测速）", _fSmallB, tb, new PointF(x, r.Y + 5f));
+                DrawEllipsis(g, "本省同运营商优先 → 前 6 候选 HTTP 首包延迟 + 0.35×抖动最低者", _fTiny, Muted,
+                    new RectangleF(x, r.Y + 23f, r.Width - 100f, 15f), StringAlignment.Near);
+                if (selected)
+                    DrawEllipsis(g, "当前使用", _fTiny, AccentDeep, new RectangleF(r.Right - 84f, r.Y + 12f, 72f, 16f), StringAlignment.Far);
+                return;
+            }
+            if (node == null) return;
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString(node.DisplayName, _fSmallB, tb, new PointF(x, r.Y + 5f));
+            string detail = node.RegionText;
+            if (node.TcpPingMs >= 0 || node.HttpPingMs >= 0)
+                detail += " · TCP " + (node.TcpPingMs >= 0 ? node.TcpPingMs + "ms" : "--") + " / HTTP " + (node.HttpPingMs >= 0 ? node.HttpPingMs + "ms" : "--");
+            DrawEllipsis(g, detail, _fTiny, Muted, new RectangleF(x, r.Y + 23f, r.Width - 104f, 15f), StringAlignment.Near);
+            Color pingColor;
+            if (node.PingMs <= 20) pingColor = Color.FromArgb(255, 21, 128, 61);
+            else if (node.PingMs <= 50) pingColor = AccentDeep;
+            else pingColor = Color.FromArgb(255, 180, 83, 9);
+            string pingText = node.PingMs >= 0 ? node.PingMs + " ms" : "--";
+            DrawEllipsis(g, pingText, _fSmallB, pingColor, new RectangleF(r.Right - 86f, r.Y + 6f, 74f, 20f), StringAlignment.Far);
+            DrawEllipsis(g, node.HttpPingMs >= 0 ? "HTTP 首包" : "TCP 结果", _fTiny, Muted, new RectangleF(r.Right - 86f, r.Y + 23f, 74f, 14f), StringAlignment.Far);
+        }
+
+        // ------------------------------------------------------------------ 测速指南面板
+
+        private void DrawGuidePanel(Graphics g)
+        {
+            RectangleF full = new RectangleF(0, 0, W, H);
+            using (SolidBrush veil = new SolidBrush(Color.FromArgb(118, 15, 23, 42)))
+                g.FillRectangle(veil, full);
+            RectangleF p = GuidePanelRect;
+            using (GraphicsPath panel = GlassUi.Round(p, 20f))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(248, 248, 251, 255)))
+                    g.FillPath(b, panel);
+                using (Pen edge = new Pen(Color.FromArgb(190, 255, 255, 255), 1.4f))
+                    g.DrawPath(edge, panel);
+                using (Pen outline = new Pen(Color.FromArgb(70, Accent), 1f))
+                    g.DrawPath(outline, panel);
+            }
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("如何看懂网络测速", _fGuideTitle, tb, new PointF(p.X + 22f, p.Y + 14f));
+            DrawEllipsis(g, "参考 SpeedTestWorld 与华为电脑管家的测速口径整理", _fSmall, Muted,
+                new RectangleF(p.X + 22f, p.Y + 39f, p.Width - 80f, 18f), StringAlignment.Near);
+
+            RectangleF cr = GuideCloseRect;
+            bool closeHover = _hoverKey == "guideclose" || _pressedKey == "guideclose";
+            using (GraphicsPath cp = GlassUi.Round(cr, cr.Width / 2f))
+            using (SolidBrush cb = new SolidBrush(Color.FromArgb(closeHover ? 230 : 180, 226, 232, 240)))
+                g.FillPath(cb, cp);
+            using (Pen xp = new Pen(Color.FromArgb(255, 51, 65, 85), 1.8f))
+            {
+                xp.StartCap = LineCap.Round; xp.EndCap = LineCap.Round;
+                float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
+                g.DrawLine(xp, cx - 5f, cy - 5f, cx + 5f, cy + 5f);
+                g.DrawLine(xp, cx + 5f, cy - 5f, cx - 5f, cy + 5f);
+            }
+
+            string[] titles = new string[]
+            {
+                "延迟、抖动与网络使用体验",
+                "如何理解测速结果",
+                "如何正确测试网络速度"
+            };
+            string[] bodies = new string[]
+            {
+                "延迟是每次轻量 HTTP 请求从本机到官方节点再返回的耗时（TTFB），抖动是相邻采样延迟差值的平均。\n低于 20ms 且抖动低于 5ms 属于优秀，适合竞技游戏与视频会议；延迟高于 100ms 或抖动超过 30ms 时，游戏、会议可能感知卡顿。\n丢包率来自 8 次采样的失败比例；丢包大于 0% 时，即使带宽很高也可能出现瞬时卡顿。",
+                "下载 / 上传按 2 秒预热 + 8 秒稳态窗口的字节数平均计算，单位 Mbps（1 Byte = 8 bit）；并发 8 路下载、4 路上传以充分跑满带宽。\n评级与华为电脑管家类似，用下载 / 上传 / 延迟 / 抖动四项分别给出优秀、良好、一般、较差。\n传输时间估算按十进制 1GB=1000MB 计算理论值，不含 TCP 开销与网络波动；单次测速不能代表所有时段。",
+                "测速时保持网络空闲：暂停下载、在线视频、网盘同步与系统更新；优先用网线或靠近路由器，关闭占满上传的直播 / 备份工具。\n建议不同时段测 2–3 次取中位数；若结果与宽带套餐差距明显，可点「切换节点」查看附近其他官方节点或联系运营商。\n节点选择：本省同运营商优先 → TCP 探测 → 前 6 候选 HTTP 首包耗时 + 0.35×抖动最低者，测速前自动完成。"
+            };
+            float top = p.Y + 70f;
+            for (int i = 0; i < 3; i++)
+            {
+                RectangleF card = new RectangleF(p.X + 18f, top + i * 152f, p.Width - 36f, 140f);
+                using (GraphicsPath gp = GlassUi.Round(card, 14f))
+                {
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(160, 255, 255, 255))) g.FillPath(b, gp);
+                    using (Pen pen = new Pen(Color.FromArgb(70, 100, 116, 139), 1f)) g.DrawPath(pen, gp);
+                }
+                using (SolidBrush db = new SolidBrush(Accent)) g.FillEllipse(db, card.X + 14f, card.Y + 17f, 7f, 7f);
+                using (SolidBrush tb = new SolidBrush(Ink))
+                    g.DrawString(titles[i], _fH2, tb, new PointF(card.X + 27f, card.Y + 10f));
+                using (SolidBrush bb = new SolidBrush(SoftInk))
+                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.Word })
+                    g.DrawString(bodies[i], _fBody, bb, new RectangleF(card.X + 16f, card.Y + 36f, card.Width - 32f, card.Height - 46f), sf);
+            }
+            using (SolidBrush fb = new SolidBrush(Muted))
+            using (StringFormat sf = CenterFormat(true))
+                g.DrawString("点击面板外任意位置或按 Esc 返回", _fTiny, fb, new RectangleF(p.X + 16f, p.Bottom - 30f, p.Width - 32f, 20f), sf);
         }
     }
 }

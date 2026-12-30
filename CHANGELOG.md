@@ -1,5 +1,39 @@
 # 更新日志
 
+## v1.0.9 · 2026-12-30
+
+### 单文件 exe 与运行时自解压
+
+- 新增 `RuntimeBundle.cs`：构建时把 `engine`、`CompatEngine`、`plugins-repo`、`plugins`、兼容索引与随包说明压缩为内嵌资源 `PeripheralBattery.runtime.zip`，主程序成为真正的单文件 `掌外.exe`（约 5.0 MB）。
+- 用户只需下载一个 `掌外.exe`；首次运行或 exe 更新后自动释放内嵌运行时到程序所在目录，目录不可写（如 Program Files）时回退到 `%LOCALAPPDATA%\ZhangwaiHub\runtime`，并用 `.runtime-bundle` 标记记录构建戳；已有完整绿色包或旧安装目录保持原有行为。
+- `build.ps1` 自动打包单文件运行时并输出 `掌外\掌外.exe`；`Program.Main` 在读取 AppPaths / 插件 / 驱动路径前调用 `RuntimeBundle.Ensure()`。
+- 保留 `ZhangwaiHub-v1.0.9.zip` 完整绿色包（约 6.2 MB）供整包下载与内置自动更新使用。
+
+### 任务栏透明稳定性与场景修复
+
+- 任务栏注入引擎 `zwei-taskbar-tap` 删除 `put_TintLuminosityOpacity` 调用及对应 `IAcrylicBrush2Vtbl` / `IID_IACRYLIC_BRUSH2` 声明，消除调整透明度时在任务栏 XAML 线程上触发的死锁；保留 COM 引用保护与重入保护，连续拖动透明度不再卡死。
+- `TaskbarEngine.cs` 场景判定不再排除掌外自身进程窗口：设置页中调整「有窗口 / 最大化」场景外观时立即生效；电量条、歌词、弹窗等 TOOLWINDOW / NOACTIVATE 浮层仍被排除。
+- 任务栏引擎 DLL 统一到共享目录 `%LOCALAPPDATA%\ZhangwaiHub\engine\taskbar\ZweiTaskbarTap.dll`，所有安装位置与单文件副本共用一份，避免 explorer 中驻留多份引擎互相覆盖；`EnsureEngineDll` 以主程序内嵌 DLL 为准同步，旧包升级时不会把旧 DLL 再复制到共享目录。
+
+### 关闭透明时的原生任务栏适配
+
+- `StripForm.cs` 新增透明引擎生效状态检测：关闭透明（或当前场景实际为原生任务栏）时，任务栏电量条不再绘制常驻胶囊底，按浅色 / 深色任务栏切换单色图标文字、13.5px 原生字体和悬停淡圆角高亮，并通过 1/255 不可见命中底保留点击交互；透明开启时仍保留液态玻璃胶囊。任务栏明暗采样改为多点中位亮度 + `SystemUsesLightTheme` 兜底。
+- `TaskbarLyricsForm.cs` 新增 `_nativeTaskbarStyle`、`_nativeThemeLight`、`_nativeEmbeddedAuto` 与 `UpdateNativeTaskbarState()`：内嵌歌词卡在 `Mode=embedded`、`TextMode=auto` 且 `BgMode=glass/transparent` 时，隐藏白色玻璃底板、暗底渐变和文字阴影，改为原生单色歌名、歌词与播放控制；已唱高亮浅色任务栏用 `#256EEB`、深色任务栏用 `#60AAFF`，保留封面与 14.8px GDI 字形；显式自定义背景或文字配色时仍以用户设置为准。
+- 设置页卡片背景提示同步更新为「液态玻璃 · 关透明时自动贴合原任务栏 · 不透明度 N%」。
+
+### 网络测速界面、选点与安全升级
+
+- `NetSpeedForm.cs` 重构为 840×708 液态玻璃测速仪表盘：当前网络名称（WLAN SSID / 有线网络）、当前节点、下载 / 上传 / 延迟 / 抖动 / 丢包指标卡、独立下载/上传速度走势、传输时间估算、评级与安全信息卡、「测速指南」面板、节点切换面板。
+- 参考 SpeedTestWorld 与华为电脑管家测速页：新增指标评级、下载 / 上传分开曲线、传输时间估算（下载 1 GB / 上传 100 MB 理论耗时）与测速说明。
+- 下载展示色规则：常态使用蓝色 `#256EEB`；一般水平 15–50 Mbps 使用琥珀色；仅无网速、测速失败或低于 15 Mbps（较差）时使用红色。
+- 自动选点算法升级：官方推荐候选按归属分档 → TCP 探测 → 前 6 个候选 HTTP HEAD 首包测速，同档取「首包均值 + 0.35×抖动」最低者；延迟改为 1 次预热 + 8 次 HTTP HEAD 首包（TTFB）采样，统计最小 / 平均 / 最大延迟、抖动与失败率；保留手动切换附近官方节点与 596 个官方节点表兜底。
+- 新增 `NetworkInfo.cs`：通过 Windows WLAN API 读取当前连接 SSID（不调用外部进程），有线网络显示「有线网络」，无网络时测速前提示「网络未连接」。
+- 新增 `SpeedTestSecurity.cs`：控制接口强制 HTTPS + TLS 1.2+ 证书校验，请求附加时间戳、随机 Nonce 与 HMAC-SHA256 签名（`X-ZW-Ts` / `X-ZW-Nonce` / `X-ZW-Signature` / `X-ZW-Client`）；本机会话标识与选点缓存使用 AES-256-CBC + HMAC-SHA256（Encrypt-then-MAC）加密存储，密钥由 Windows DPAPI（CurrentUser）保护；旧版明文标识首次读取后自动迁移为加密存储；节点 Host 仅允许公网 IP，防止缓存投毒或任意地址重定向。
+
+### 版本与文档同步
+
+- 软件内版本 `v1.0.9`、User-Agent、官网、README、CHANGELOG、随包《使用说明.txt》《第三方开源声明.txt》统一更新至 v1.0.9；公开源码快照同步 `RuntimeBundle.cs`、`NetworkInfo.cs`、`SpeedTestSecurity.cs` 及本次全部改动文件。
+
 ## v1.0.8 · 2026-12-30
 
 ### 网络测速改用中国信通院「全球网测」官方节点

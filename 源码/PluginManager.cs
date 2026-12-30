@@ -113,8 +113,8 @@ namespace PeripheralBattery
         private bool _remoteMarketFetching;
         private bool _marketCacheLoaded;
 
-        public static string RepoDir { get { return Path.Combine(AppPaths.ExeDir, "plugins-repo"); } }
-        public static string PluginsDir { get { return Path.Combine(AppPaths.ExeDir, "plugins"); } }
+        public static string RepoDir { get { return Path.Combine(AppPaths.AssetDir, "plugins-repo"); } }
+        public static string PluginsDir { get { return Path.Combine(AppPaths.AssetDir, "plugins"); } }
         public static string LocalIndexPath { get { return Path.Combine(RepoDir, "plugins-index.json"); } }
         private static string MarketCachePath { get { return Path.Combine(AppPaths.DataDir, "plugin-market-cache.json"); } }
         private static string MarketCacheSourcePath { get { return Path.Combine(AppPaths.DataDir, "plugin-market-source.txt"); } }
@@ -873,7 +873,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.8";
+            req.UserAgent = "ZhangwaiHub/1.0.9";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -887,7 +887,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.8";
+            req.UserAgent = "ZhangwaiHub/1.0.9";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())

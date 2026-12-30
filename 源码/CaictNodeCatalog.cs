@@ -21,8 +21,14 @@ namespace PeripheralBattery
         public string Province { get; set; }
         public string City { get; set; }
         public string Oper { get; set; }
-        /// <summary>最近一次 TCP 握手延迟（毫秒，-1 表示未探测/不可达）。</summary>
+        /// <summary>展示与排序使用的最终延迟（优先 HTTP 首包延迟，HTTP 不可用时回退 TCP 握手延迟；-1 表示未探测/不可达）。</summary>
         public int PingMs { get; set; }
+        /// <summary>TCP 握手延迟（毫秒）。</summary>
+        public int TcpPingMs { get; set; }
+        /// <summary>HTTP HEAD 首包响应延迟（毫秒，-1 表示未探测）。</summary>
+        public int HttpPingMs { get; set; }
+        /// <summary>HTTP 首包抖动（毫秒）。</summary>
+        public int HttpJitterMs { get; set; }
 
         public CaictNode()
         {
@@ -33,6 +39,9 @@ namespace PeripheralBattery
             City = "";
             Oper = "";
             PingMs = -1;
+            TcpPingMs = -1;
+            HttpPingMs = -1;
+            HttpJitterMs = 0;
         }
 
         [ScriptIgnore]
@@ -70,6 +79,9 @@ namespace PeripheralBattery
             n.City = City;
             n.Oper = Oper;
             n.PingMs = PingMs;
+            n.TcpPingMs = TcpPingMs;
+            n.HttpPingMs = HttpPingMs;
+            n.HttpJitterMs = HttpJitterMs;
             return n;
         }
     }
@@ -139,20 +151,21 @@ namespace PeripheralBattery
     /// <summary>
     /// 中国信通院「全球网测」官方节点目录与选点服务（纯 C#）：
     ///   · 内置官方 v4.4.8 节点表（596 个，已实网校验），离线可用；
-    ///   · 优先调用官方 getIpLocSP.php 识别本机出口线路，再用 mobilematch_many.php 获取官方推荐节点；
-    ///   · 对候选节点并发做 TCP 握手延迟探测，自动选择延迟最低的可达节点；
-    ///   · 位置与推荐结果本地缓存，避免频繁请求控制服务器触发限频。
+    ///   · 控制接口仅走 HTTPS + TLS 1.2+ 证书校验，并附加时间戳/随机 Nonce/HMAC-SHA256 请求签名；
+    ///   · 官方 getIpLocSP.php 识别本机出口，mobilematch_many.php 获取官方推荐节点；
+    ///   · 自动选点参考华为电脑管家/花瓣测速：候选按本机运营商与归属分档 → TCP 握手探测 → 前 6 个候选再做 HTTP HEAD 首包测速，
+    ///     综合首包延迟与抖动选最优节点；
+    ///   · 位置、推荐、偏好与设备标识均经 AES-256-CBC + HMAC-SHA256 加密落盘，防止本地缓存被篡改后导向任意地址。
     /// </summary>
     public static class CaictNodeCatalog
     {
         public const string OfficialLabel = "中国信通院 · 全球网测官方节点";
         public const string PackageName = "com.cnspeedtest.globalspeed";
 
+        // 控制面强制 HTTPS，禁止降级到明文 HTTP；接口不可用时使用本地加密缓存与内置节点表
         private static readonly string[] ControlBases = new string[]
         {
-            "https://dlcv2.cnspeedtest.cn:8443",
-            "http://dlcv2.duoweisoft.com:8088",
-            "http://dlc.duoweisoft.com:8096"
+            "https://dlcv2.cnspeedtest.cn:8443"
         };
 
         private static readonly object Gate = new object();
@@ -253,6 +266,8 @@ namespace PeripheralBattery
                 if (!int.TryParse(portText, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port <= 0 || port > 65535)
                     port = 65499;
                 n.Port = port;
+                // 只接受公网 IP + 合法端口，阻断官方接口/缓存被污染后导向内网或任意主机
+                if (!SpeedTestSecurity.IsValidPublicNodeHost(n.Host, n.Port)) continue;
                 n.Name = GetString(d, "hostname");
                 n.Province = GetString(d, "pname");
                 n.City = GetString(d, "location");
@@ -262,6 +277,9 @@ namespace PeripheralBattery
                 if (n.Oper.Length == 0) n.Oper = InferOper(n.Name);
                 if (n.Name.Length == 0) n.Name = n.City + n.Oper;
                 n.PingMs = -1;
+                n.TcpPingMs = -1;
+                n.HttpPingMs = -1;
+                n.HttpJitterMs = 0;
                 if (seen.Add(n.Key)) result.Add(n);
             }
             return result;
@@ -292,11 +310,15 @@ namespace PeripheralBattery
                 string p = DataPath("caict-node-pref.json");
                 if (File.Exists(p))
                 {
-                    CaictNodePreference pref = Json.Deserialize<CaictNodePreference>(File.ReadAllText(p, Encoding.UTF8));
+                    string plain = SpeedTestSecurity.ReadFile(p, true);
+                    CaictNodePreference pref = string.IsNullOrEmpty(plain) ? null : Json.Deserialize<CaictNodePreference>(plain);
                     if (pref != null)
                     {
                         if (string.IsNullOrEmpty(pref.Mode)) pref.Mode = "auto";
-                        if (pref.Port <= 0) pref.Port = 65499;
+                        if (pref.Port <= 0 || pref.Port > 65535) pref.Port = 65499;
+                        // 手动节点必须是公网 IP；被篡改/非法的偏好自动回退到自动优选
+                        if (pref.IsManual && !SpeedTestSecurity.IsValidPublicNodeHost(pref.Host, pref.Port))
+                            pref = new CaictNodePreference();
                         return pref;
                     }
                 }
@@ -310,10 +332,10 @@ namespace PeripheralBattery
             if (pref == null) return;
             try
             {
+                if (pref.IsManual && !SpeedTestSecurity.IsValidPublicNodeHost(pref.Host, pref.Port))
+                    pref = new CaictNodePreference();
                 string p = DataPath("caict-node-pref.json");
-                string dir = Path.GetDirectoryName(p);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(p, Json.Serialize(pref), new UTF8Encoding(false));
+                SpeedTestSecurity.WriteFile(p, Json.Serialize(pref));
             }
             catch { }
         }
@@ -323,7 +345,11 @@ namespace PeripheralBattery
             try
             {
                 string p = DataPath("caict-loc.json");
-                if (File.Exists(p)) return Json.Deserialize<LocationCache>(File.ReadAllText(p, Encoding.UTF8));
+                if (File.Exists(p))
+                {
+                    string plain = SpeedTestSecurity.ReadFile(p, true);
+                    if (!string.IsNullOrEmpty(plain)) return Json.Deserialize<LocationCache>(plain);
+                }
             }
             catch { }
             return null;
@@ -334,9 +360,7 @@ namespace PeripheralBattery
             try
             {
                 string p = DataPath("caict-loc.json");
-                string dir = Path.GetDirectoryName(p);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(p, Json.Serialize(loc), new UTF8Encoding(false));
+                SpeedTestSecurity.WriteFile(p, Json.Serialize(loc));
             }
             catch { }
         }
@@ -346,7 +370,28 @@ namespace PeripheralBattery
             try
             {
                 string p = DataPath("caict-match.json");
-                if (File.Exists(p)) return Json.Deserialize<MatchCache>(File.ReadAllText(p, Encoding.UTF8));
+                if (File.Exists(p))
+                {
+                    string plain = SpeedTestSecurity.ReadFile(p, true);
+                    if (!string.IsNullOrEmpty(plain))
+                    {
+                        MatchCache mc = Json.Deserialize<MatchCache>(plain);
+                        if (mc == null || mc.Nodes == null) return null;
+                        List<CaictNode> clean = new List<CaictNode>();
+                        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        for (int i = 0; i < mc.Nodes.Count; i++)
+                        {
+                            CaictNode n = mc.Nodes[i];
+                            if (n == null) continue;
+                            if (!SpeedTestSecurity.IsValidPublicNodeHost(n.Host, n.Port)) continue;
+                            CaictNode c = n.Clone();
+                            c.PingMs = -1; c.TcpPingMs = -1; c.HttpPingMs = -1; c.HttpJitterMs = 0;
+                            if (seen.Add(c.Key)) clean.Add(c);
+                        }
+                        mc.Nodes = clean;
+                        return mc;
+                    }
+                }
             }
             catch { }
             return null;
@@ -357,25 +402,42 @@ namespace PeripheralBattery
             try
             {
                 string p = DataPath("caict-match.json");
-                string dir = Path.GetDirectoryName(p);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(p, Json.Serialize(cache), new UTF8Encoding(false));
+                SpeedTestSecurity.WriteFile(p, Json.Serialize(cache));
             }
             catch { }
         }
 
         // ------------------------------------------------------------------ 官方 HTTP 接口
 
+        private static void EnsureEncryptedControlChannel()
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288; }
+            catch { try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { } }
+            // 使用系统默认严格证书校验，不接受自签名或不受信任证书
+            try { ServicePointManager.ServerCertificateValidationCallback = null; } catch { }
+        }
+
         private static string HttpGetText(string url, int timeoutMs, int maxBytes)
         {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("控制接口仅允许 HTTPS 加密连接");
+            EnsureEncryptedControlChannel();
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.Proxy = null;
             req.KeepAlive = false;
+            req.AllowAutoRedirect = false;
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.UserAgent = "Dalvik/2.1.0 (Linux; U; Android 14)";
             req.Accept = "*/*";
+            // 控制请求完整性签名：时间戳 + 随机 Nonce + HMAC-SHA256（密钥由本机 DPAPI 保护的随机主密钥派生）
+            long reqTs = UnixNow();
+            string nonce = SpeedTestSecurity.NewNonce();
+            req.Headers["X-ZW-Ts"] = reqTs.ToString(CultureInfo.InvariantCulture);
+            req.Headers["X-ZW-Nonce"] = nonce;
+            req.Headers["X-ZW-Signature"] = SpeedTestSecurity.SignRequest("GET", req.RequestUri.PathAndQuery, "", reqTs, nonce);
+            req.Headers["X-ZW-Client"] = "ZhangwaiHub/1.0.9";
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (MemoryStream ms = new MemoryStream())
@@ -479,7 +541,7 @@ namespace PeripheralBattery
                 if (now - cache.SavedAt > 0 && now - cache.SavedAt < 6 * 3600)
                 {
                     List<CaictNode> cloned = new List<CaictNode>();
-                    for (int i = 0; i < cache.Nodes.Count; i++) { CaictNode n = cache.Nodes[i].Clone(); n.PingMs = -1; cloned.Add(n); }
+                    for (int i = 0; i < cache.Nodes.Count; i++) { CaictNode n = cache.Nodes[i].Clone(); n.PingMs = -1; n.TcpPingMs = -1; n.HttpPingMs = -1; n.HttpJitterMs = 0; cloned.Add(n); }
                     return cloned;
                 }
             }
@@ -499,7 +561,7 @@ namespace PeripheralBattery
             if (cache != null && cache.Nodes != null && cache.Nodes.Count > 0)
             {
                 List<CaictNode> cloned = new List<CaictNode>();
-                for (int i = 0; i < cache.Nodes.Count; i++) { CaictNode n = cache.Nodes[i].Clone(); n.PingMs = -1; cloned.Add(n); }
+                for (int i = 0; i < cache.Nodes.Count; i++) { CaictNode n = cache.Nodes[i].Clone(); n.PingMs = -1; n.TcpPingMs = -1; n.HttpPingMs = -1; n.HttpJitterMs = 0; cloned.Add(n); }
                 return cloned;
             }
             return null;
@@ -555,43 +617,80 @@ namespace PeripheralBattery
             return hubs;
         }
 
+        private static int ProbeAffinityTier(CaictNode n, LocationCache loc)
+        {
+            bool sameProv = loc != null && !string.IsNullOrEmpty(loc.Province) && string.Equals(n.Province, loc.Province, StringComparison.Ordinal);
+            bool sameOper = loc != null && !string.IsNullOrEmpty(loc.Oper) && string.Equals(n.Oper, loc.Oper, StringComparison.Ordinal);
+            if (sameProv && sameOper) return 0;
+            if (sameProv) return 1;
+            if (sameOper) return 2;
+            return 3;
+        }
+
+        private static bool SameCity(CaictNode n, LocationCache loc)
+        {
+            return loc != null && !string.IsNullOrEmpty(loc.City) && string.Equals(n.City, loc.City, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// 合并官方推荐与内置目录中的本省/同运营商节点，按归属分档后截取前 limit 个候选；
+        /// 保证本省同运营商节点在进入 TCP/HTTP 探测前不会被官方推荐里的外省节点挤掉。
+        /// </summary>
         private static List<CaictNode> MergeCandidates(List<CaictNode> raw, LocationCache loc, int limit)
         {
-            List<CaictNode> merged = new List<CaictNode>();
+            List<CaictNode> all = new List<CaictNode>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (raw != null)
             {
-                for (int i = 0; i < raw.Count && merged.Count < limit; i++)
+                for (int i = 0; i < raw.Count && all.Count < 64; i++)
                 {
                     CaictNode n = raw[i].Clone();
-                    n.PingMs = -1;
-                    if (seen.Add(n.Key)) merged.Add(n);
+                    n.PingMs = -1; n.TcpPingMs = -1; n.HttpPingMs = -1; n.HttpJitterMs = 0;
+                    if (SpeedTestSecurity.IsValidPublicNodeHost(n.Host, n.Port) && seen.Add(n.Key)) all.Add(n);
                 }
             }
             if (loc != null)
             {
-                List<CaictNode> all = LoadNodes();
-                for (int pass = 0; pass < 2 && merged.Count < limit; pass++)
+                List<CaictNode> catalog = LoadNodes();
+                for (int i = 0; i < catalog.Count && all.Count < 64; i++)
                 {
-                    for (int i = 0; i < all.Count && merged.Count < limit; i++)
+                    CaictNode n = catalog[i];
+                    bool sameProv = string.Equals(n.Province, loc.Province, StringComparison.Ordinal);
+                    bool sameOper = string.Equals(n.Oper, loc.Oper, StringComparison.Ordinal);
+                    if (!sameProv && !sameOper) continue;
+                    if (!seen.Contains(n.Key) && SpeedTestSecurity.IsValidPublicNodeHost(n.Host, n.Port))
                     {
-                        CaictNode n = all[i];
-                        if (!string.Equals(n.Province, loc.Province, StringComparison.Ordinal)) continue;
-                        if (pass == 0 && !string.Equals(n.Oper, loc.Oper, StringComparison.Ordinal)) continue;
-                        if (!seen.Contains(n.Key))
-                        {
-                            CaictNode c = n.Clone();
-                            c.PingMs = -1;
-                            seen.Add(c.Key);
-                            merged.Add(c);
-                        }
+                        CaictNode c = n.Clone();
+                        c.PingMs = -1; c.TcpPingMs = -1; c.HttpPingMs = -1; c.HttpJitterMs = 0;
+                        seen.Add(c.Key);
+                        all.Add(c);
                     }
                 }
             }
-            return merged;
+            List<KeyValuePair<int, CaictNode>> indexed = new List<KeyValuePair<int, CaictNode>>();
+            for (int i = 0; i < all.Count; i++) indexed.Add(new KeyValuePair<int, CaictNode>(i, all[i]));
+            indexed.Sort(delegate(KeyValuePair<int, CaictNode> a, KeyValuePair<int, CaictNode> b)
+            {
+                int ta = ProbeAffinityTier(a.Value, loc);
+                int tb = ProbeAffinityTier(b.Value, loc);
+                if (ta != tb) return ta.CompareTo(tb);
+                bool ca = SameCity(a.Value, loc);
+                bool cb = SameCity(b.Value, loc);
+                if (ca != cb) return ca ? -1 : 1;
+                return a.Key.CompareTo(b.Key);
+            });
+            List<CaictNode> result = new List<CaictNode>();
+            int take = Math.Min(limit, indexed.Count);
+            for (int i = 0; i < take; i++) result.Add(indexed[i].Value);
+            return result;
         }
 
-        // ------------------------------------------------------------------ TCP 握手延迟探测
+        // ------------------------------------------------------------------ TCP 握手 / HTTP 首包延迟探测
+
+        private static string HostHeader(string host)
+        {
+            return host.IndexOf(':') >= 0 && !host.StartsWith("[") ? "[" + host + "]" : host;
+        }
 
         private static TcpClient BeginConnectClient(string host, int port, int timeoutMs, out double elapsedMs)
         {
@@ -628,6 +727,46 @@ namespace PeripheralBattery
             return ms;
         }
 
+        /// <summary>
+        /// 单次 HTTP 首包响应延迟（从发起连接到收到 HTTP 响应首字节，毫秒）；失败返回 -1。
+        /// 参考花瓣测速 / 华为电脑管家的「向候选节点发一个小请求取最小延迟」与 SpeedTestWorld 的 TTFB 延迟口径，
+        /// 用 HEAD / 小请求同时验证节点 HTTP 服务可用性，比单纯 TCP SYN 更能反映真实测速响应。
+        /// </summary>
+        public static double HttpFirstByteMs(string host, int port, int timeoutMs)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            TcpClient c = new TcpClient();
+            try
+            {
+                IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
+                {
+                    try { c.Close(); } catch { }
+                    return -1;
+                }
+                c.EndConnect(ar);
+                c.NoDelay = true;
+                c.ReceiveTimeout = timeoutMs;
+                c.SendTimeout = timeoutMs;
+                NetworkStream ns = c.GetStream();
+                string req = "HEAD / HTTP/1.1\r\n"
+                    + "Host: " + HostHeader(host) + ":" + port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                    + "User-Agent: Dalvik/2.1.0 (Linux; U; Android 14)\r\n"
+                    + "Accept: */*\r\nConnection: close\r\n\r\n";
+                byte[] rb = Encoding.ASCII.GetBytes(req);
+                ns.Write(rb, 0, rb.Length);
+                byte[] buf = new byte[64];
+                int n = ns.Read(buf, 0, buf.Length);
+                if (n < 5) return -1;
+                string head = Encoding.ASCII.GetString(buf, 0, 5);
+                if (!head.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase)) return -1;
+                sw.Stop();
+                return sw.Elapsed.TotalMilliseconds;
+            }
+            catch { return -1; }
+            finally { try { c.Close(); } catch { } }
+        }
+
         private static int ProbeRtt(CaictNode node, int attempts, int timeoutMs, Func<bool> cancelled)
         {
             double sum = 0;
@@ -647,6 +786,34 @@ namespace PeripheralBattery
                     Thread.Sleep(35);
                 }
             }
+            return ok > 0 ? (int)Math.Round(sum / ok) : -1;
+        }
+
+        private static int ProbeHttpMs(CaictNode node, int attempts, int timeoutMs, Func<bool> cancelled, out int jitterMs)
+        {
+            double sum = 0;
+            double prev = -1;
+            double jsum = 0;
+            int ok = 0;
+            int jn = 0;
+            for (int i = 0; i < attempts; i++)
+            {
+                if (cancelled != null && cancelled()) break;
+                double ms = HttpFirstByteMs(node.Host, node.Port, timeoutMs);
+                if (ms > 0 && ms < timeoutMs + 500)
+                {
+                    sum += ms;
+                    if (prev > 0) { jsum += Math.Abs(ms - prev); jn++; }
+                    prev = ms;
+                    ok++;
+                }
+                if (i + 1 < attempts)
+                {
+                    if (cancelled != null && cancelled()) break;
+                    Thread.Sleep(30);
+                }
+            }
+            jitterMs = (ok > 1 && jn > 0) ? (int)Math.Round(jsum / jn) : 0;
             return ok > 0 ? (int)Math.Round(sum / ok) : -1;
         }
 
@@ -679,17 +846,19 @@ namespace PeripheralBattery
             for (int i = 0; i < count; i++)
             {
                 CaictNode c = input[i].Clone();
-                c.PingMs = done[i] ? rtts[i] : -1;
-                // 未及时返回的线程按超时不可达处理
-                if (!done[i]) c.PingMs = -1;
+                c.TcpPingMs = done[i] ? rtts[i] : -1;
+                if (!done[i]) c.TcpPingMs = -1;
+                c.HttpPingMs = -1;
+                c.HttpJitterMs = 0;
+                c.PingMs = c.TcpPingMs;
                 indexed.Add(new KeyValuePair<int, CaictNode>(i, c));
             }
             indexed.Sort(delegate(KeyValuePair<int, CaictNode> a, KeyValuePair<int, CaictNode> b)
             {
-                bool ra = a.Value.PingMs >= 0;
-                bool rb = b.Value.PingMs >= 0;
+                bool ra = a.Value.TcpPingMs >= 0;
+                bool rb = b.Value.TcpPingMs >= 0;
                 if (ra != rb) return ra ? -1 : 1;
-                if (ra && rb && a.Value.PingMs != b.Value.PingMs) return a.Value.PingMs.CompareTo(b.Value.PingMs);
+                if (ra && rb && a.Value.TcpPingMs != b.Value.TcpPingMs) return a.Value.TcpPingMs.CompareTo(b.Value.TcpPingMs);
                 return a.Key.CompareTo(b.Key);
             });
             List<CaictNode> sorted = new List<CaictNode>();
@@ -697,15 +866,84 @@ namespace PeripheralBattery
             return sorted;
         }
 
-        private static List<CaictNode> RankByLocalAffinity(List<CaictNode> reachableByRtt, LocationCache loc)
+        /// <summary>对前 maxCount 个候选并发做 HTTP HEAD 首包往返探测（每个候选 2 次，取均值 + 抖动）。</summary>
+        private static void ProbeHttpBatch(List<CaictNode> candidates, int maxCount, int attempts, int timeoutMs, Func<bool> cancelled)
+        {
+            int count = Math.Min(maxCount, candidates != null ? candidates.Count : 0);
+            if (count <= 0) return;
+            int[] avgs = new int[count];
+            int[] jits = new int[count];
+            bool[] done = new bool[count];
+            Thread[] threads = new Thread[count];
+            for (int i = 0; i < count; i++)
+            {
+                int idx = i;
+                CaictNode node = candidates[idx];
+                avgs[idx] = -1;
+                threads[idx] = new Thread(delegate()
+                {
+                    try
+                    {
+                        int jit;
+                        avgs[idx] = ProbeHttpMs(node, attempts, timeoutMs, cancelled, out jit);
+                        jits[idx] = jit;
+                    }
+                    catch { avgs[idx] = -1; jits[idx] = 0; }
+                    done[idx] = true;
+                });
+                threads[idx].IsBackground = true;
+                threads[idx].Start();
+            }
+            for (int i = 0; i < count; i++)
+            {
+                try { if (threads[i] != null) threads[i].Join(3500); } catch { }
+            }
+            for (int i = 0; i < count; i++)
+            {
+                if (!done[i] || avgs[i] < 0) continue;
+                candidates[i].HttpPingMs = avgs[i];
+                candidates[i].HttpJitterMs = jits[i];
+                candidates[i].PingMs = avgs[i];
+            }
+        }
+
+        private static int NodeScore(CaictNode n)
+        {
+            if (n.HttpPingMs >= 0)
+                return (int)Math.Round(n.HttpPingMs + n.HttpJitterMs * 0.35);
+            if (n.TcpPingMs >= 0)
+                return n.TcpPingMs + 2; // HTTP 未响应但端口可达：排在正常 HTTP 节点之后
+            return n.PingMs >= 0 ? n.PingMs + 2 : int.MaxValue;
+        }
+
+        private static void SortByScoreInPlace(List<CaictNode> list)
+        {
+            list.Sort(delegate(CaictNode a, CaictNode b)
+            {
+                int sa = NodeScore(a);
+                int sb = NodeScore(b);
+                if (sa != sb) return sa.CompareTo(sb);
+                int ta = a.TcpPingMs, tb = b.TcpPingMs;
+                if (ta != tb) return ta.CompareTo(tb);
+                int h = string.Compare(a.Host, b.Host, StringComparison.OrdinalIgnoreCase);
+                if (h != 0) return h;
+                return a.Port.CompareTo(b.Port);
+            });
+        }
+
+        /// <summary>
+        /// 最终排序：优先「本省 + 本机同运营商」，其次本省其他运营商、外省同运营商、其他；
+        /// 同档内按 HTTP 首包延迟 + 0.35×抖动（HTTP 不可用时回退 TCP 握手）升序。
+        /// </summary>
+        private static List<CaictNode> RankByLocalAffinity(List<CaictNode> reachable, LocationCache loc)
         {
             List<CaictNode> t0 = new List<CaictNode>();
             List<CaictNode> t1 = new List<CaictNode>();
             List<CaictNode> t2 = new List<CaictNode>();
             List<CaictNode> t3 = new List<CaictNode>();
-            for (int i = 0; i < reachableByRtt.Count; i++)
+            for (int i = 0; i < reachable.Count; i++)
             {
-                CaictNode n = reachableByRtt[i];
+                CaictNode n = reachable[i];
                 bool sameProv = loc != null && !string.IsNullOrEmpty(loc.Province) && string.Equals(n.Province, loc.Province, StringComparison.Ordinal);
                 bool sameOper = loc != null && !string.IsNullOrEmpty(loc.Oper) && string.Equals(n.Oper, loc.Oper, StringComparison.Ordinal);
                 if (sameProv && sameOper) t0.Add(n);
@@ -713,6 +951,10 @@ namespace PeripheralBattery
                 else if (sameOper) t2.Add(n);
                 else t3.Add(n);
             }
+            SortByScoreInPlace(t0);
+            SortByScoreInPlace(t1);
+            SortByScoreInPlace(t2);
+            SortByScoreInPlace(t3);
             List<CaictNode> result = new List<CaictNode>();
             result.AddRange(t0);
             result.AddRange(t1);
@@ -753,13 +995,19 @@ namespace PeripheralBattery
                         }
                     }
                 }
-                if (status != null) status("正在检测所选官方节点…");
-                node.PingMs = ProbeRtt(node, 3, 1500, cancelled);
+                if (!SpeedTestSecurity.IsValidPublicNodeHost(node.Host, node.Port))
+                    throw new Exception("所选测速节点地址无效，请重新选择官方节点");
+                if (status != null) status("正在检测所选官方节点的 TCP / HTTP 首包延迟…");
+                node.TcpPingMs = ProbeRtt(node, 2, 1500, cancelled);
+                int jit = 0;
+                node.HttpPingMs = ProbeHttpMs(node, 2, 1500, cancelled, out jit);
+                node.HttpJitterMs = jit;
+                node.PingMs = node.HttpPingMs >= 0 ? node.HttpPingMs : node.TcpPingMs;
                 if (node.PingMs < 0)
                     throw new Exception("所选官方节点无法连接：" + node.DisplayName + "（" + node.Host + ":" + node.Port + "）");
                 sel.Candidates.Add(node);
                 sel.Source = "manual";
-                sel.Note = "手动指定节点";
+                sel.Note = "手动指定节点 · 已加密校验";
                 sel.ProbedAt = DateTime.Now;
                 return sel;
             }
@@ -786,21 +1034,34 @@ namespace PeripheralBattery
                 throw new Exception("无法获取中国信通院官方测速节点，请检查网络后重试");
 
             List<CaictNode> merged = MergeCandidates(raw, loc, 12);
-            if (status != null) status("正在探测附近官方节点延迟…");
-            // 每个候选只做 1 次 TCP 握手用于排序；最终节点还会单独做 9 次握手统计延迟/抖动，
-            // 避免对同一批官方节点短时间重复建连造成限频或误判。
-            List<CaictNode> probed = ProbeCandidates(merged, 12, 1, 1300, cancelled);
+            if (status != null) status("正在探测附近官方节点 TCP 延迟…");
+            // 第一步：每个候选做 1 次 TCP 握手，快速剔除不可达节点；
+            // 第二步：按归属分档对前 6 个可达候选并发做 2 次 HTTP HEAD 首包探测（参考华为/花瓣的 5 节点 1 字节探测思路），
+            // 用「HTTP 首包均值 + 0.35×抖动」作为同档内排序依据，避免只测 TCP 握手选到 HTTP 响应慢的节点。
+            List<CaictNode> probed = ProbeCandidates(merged, merged.Count, 1, 1200, cancelled);
             List<CaictNode> reachable = new List<CaictNode>();
-            for (int i = 0; i < probed.Count; i++) if (probed[i].PingMs >= 0) reachable.Add(probed[i]);
+            for (int i = 0; i < probed.Count; i++) if (probed[i].TcpPingMs >= 0) reachable.Add(probed[i]);
             if (reachable.Count == 0)
                 throw new Exception("附近的中国信通院官方测速节点均无法连接，请检查网络或切换网络后重试");
-            // 自动选点不能只看一次握手 RTT 的几毫秒噪声：优先「本省 + 本机同运营商」的官方节点，
-            // 其次本省其他运营商，再次外省同运营商，最后其他；同档内才按实测握手延迟升序。
-            // 这样成都联通用户会稳定优先选到成都联通，而不会被 7ms vs 9ms 的抖动带到外网质量差的节点。
+            reachable.Sort(delegate(CaictNode a, CaictNode b)
+            {
+                int ta = ProbeAffinityTier(a, loc);
+                int tb = ProbeAffinityTier(b, loc);
+                if (ta != tb) return ta.CompareTo(tb);
+                bool ca = SameCity(a, loc), cb = SameCity(b, loc);
+                if (ca != cb) return ca ? -1 : 1;
+                if (a.TcpPingMs != b.TcpPingMs) return a.TcpPingMs.CompareTo(b.TcpPingMs);
+                return string.Compare(a.Host, b.Host, StringComparison.OrdinalIgnoreCase);
+            });
+            if (status != null) status("正在测量候选节点 HTTP 首包延迟并优选最优节点…");
+            ProbeHttpBatch(reachable, 6, 2, 1200, cancelled);
+            if (cancelled != null && cancelled()) return sel;
+            // 自动选点优先「本省 + 本机同运营商」，其次本省其他运营商、外省同运营商，最后其他；
+            // 同档内按 HTTP 首包延迟 + 抖动升序（HTTP 不可用时回退 TCP 握手延迟）。
             sel.Candidates = RankByLocalAffinity(reachable, loc);
             sel.FromOfficialMatch = fromMatch;
             sel.Source = fromMatch ? "official-match" : "catalog-fallback";
-            sel.Note = fromMatch ? "信通院官方推荐 + 延迟优选" : "内置官方节点表 + 延迟优选";
+            sel.Note = fromMatch ? "信通院官方推荐 + HTTP 首包优选" : "内置官方节点表 + HTTP 首包优选";
             sel.ProbedAt = DateTime.Now;
             return sel;
         }

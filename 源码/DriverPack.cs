@@ -15,7 +15,7 @@ namespace PeripheralBattery
     {
         public string Format = "PeripheralBatteryDriverPack";
         public int FormatVersion = 1;
-        public string App = "掌外 ZhangwaiHub v1.0.8";
+        public string App = "掌外 ZhangwaiHub v1.0.9";
         public string ExportedUtc = "";
         public string SourceComputer = "";
         public List<DeviceProfile> Profiles = new List<DeviceProfile>();
@@ -301,7 +301,7 @@ namespace PeripheralBattery
         {
             try
             {
-                string exe = Path.Combine(Path.Combine(AppPaths.ExeDir, "CompatEngine"), "headsetcontrol.exe");
+                string exe = Path.Combine(Path.Combine(AppPaths.AssetDir, "CompatEngine"), "headsetcontrol.exe");
                 if (!File.Exists(exe)) return "";
                 ProcessStartInfo psi = new ProcessStartInfo(exe, "--version");
                 psi.UseShellExecute = false;

@@ -168,6 +168,9 @@ namespace PeripheralBattery
     public static class AppPaths
     {
         public static readonly string ExeDir = AppDomain.CurrentDomain.BaseDirectory;
+        // v1.0.9：单文件 exe 模式首次运行会把内嵌运行时资源解压到 exe 目录（不可写时退回用户目录），
+        // 随包资源（CompatEngine / plugins / plugins-repo / 索引）统一从 AssetDir 读取；完整包模式下即 ExeDir。
+        public static string AssetDir = ExeDir;
         public static readonly string DataDir = ResolveDataDir();
 
         private static string ResolveDataDir()
@@ -190,10 +193,10 @@ namespace PeripheralBattery
         public static string CachePath { get { return Path.Combine(DataDir, "cache.json"); } }
         public static string LogPath { get { return Path.Combine(DataDir, "poll.log"); } }
         public static string ModelIndexCachePath { get { return Path.Combine(DataDir, "letmedrive-index.txt"); } }
-        public static string ModelIndexSeedPath { get { return Path.Combine(ExeDir, "letmedrive-index.txt"); } }
-        public static string HubExePath { get { return Path.Combine(Path.Combine(ExeDir, "CompatEngine"), "WirelessBattery.exe"); } }
-        public static string HeadsetControlExePath { get { return Path.Combine(Path.Combine(ExeDir, "CompatEngine"), "headsetcontrol.exe"); } }
-        public static string CompatIndexSeedPath { get { return Path.Combine(ExeDir, "compat-index-seed.txt"); } }
+        public static string ModelIndexSeedPath { get { return Path.Combine(AssetDir, "letmedrive-index.txt"); } }
+        public static string HubExePath { get { return Path.Combine(Path.Combine(AssetDir, "CompatEngine"), "WirelessBattery.exe"); } }
+        public static string HeadsetControlExePath { get { return Path.Combine(Path.Combine(AssetDir, "CompatEngine"), "headsetcontrol.exe"); } }
+        public static string CompatIndexSeedPath { get { return Path.Combine(AssetDir, "compat-index-seed.txt"); } }
     }
 
     public sealed class AppState

@@ -40,6 +40,13 @@ namespace PeripheralBattery
         private Font _font;
         private Font _symFont;
         private Font _smallFont;
+        // 关闭任务栏透明引擎时，电量条改为贴合原生任务栏的无底胶囊样式（类似系统托盘图标）。
+        private Font _nativeFont;
+        private Font _nativeSymFont;
+        private Font _nativeSmallFont;
+        private bool _useNativeStyle;
+        private bool _lastNativeStyle;
+        private bool _pointerInside;
         // v18.44.6：桌面歌词打开时的任务栏实时播放状态段
         private RectangleF _mediaRect = RectangleF.Empty;
         private float _mediaLabelW = 0f;
@@ -75,6 +82,9 @@ namespace PeripheralBattery
             _font = new Font("Segoe UI", 14.5f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
             _symFont = new Font("Segoe UI Symbol", 12.5f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
             _smallFont = new Font("Segoe UI", 12.0f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _nativeFont = new Font("Segoe UI", 13.5f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _nativeSymFont = new Font("Segoe UI Symbol", 11.6f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _nativeSmallFont = new Font("Segoe UI", 11.2f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
             if (_state != null && _state.Config != null && _state.Config.ShowTaskbarMedia) TryStartMediaMonitor();
             _tipForm = new StripTooltipForm();
 
@@ -225,12 +235,22 @@ namespace PeripheralBattery
             else HideTooltipNow();
         }
 
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            _pointerInside = true;
+            if (_useNativeStyle && IsHandleCreated) Render(true);
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             _suppressHover = false;
             _hoverIndex = -1;
             HideTooltipNow();
+            bool wasInside = _pointerInside;
+            _pointerInside = false;
+            if (wasInside && _useNativeStyle && IsHandleCreated) Render(true);
         }
 
         private void ShowTooltipFor(int idx)
@@ -288,6 +308,9 @@ namespace PeripheralBattery
                 if (_font != null) _font.Dispose();
                 if (_symFont != null) _symFont.Dispose();
                 if (_smallFont != null) _smallFont.Dispose();
+                if (_nativeFont != null) _nativeFont.Dispose();
+                if (_nativeSymFont != null) _nativeSymFont.Dispose();
+                if (_nativeSmallFont != null) _nativeSmallFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -372,6 +395,27 @@ namespace PeripheralBattery
                 if (Visible) Hide();
                 return;
             }
+
+            // 是否处于原生任务栏外观：透明引擎未开启、未连接到任务栏，或当前场景本来就生效为 Normal。
+            // 原生任务栏没有胶囊底，托盘文字/图标是单色系统前景色；此时电量条也必须用无底单色样式，
+            // 否则半透明深色/亮色胶囊会像贴在系统任务栏上的外挂浮层，非常突兀。
+            bool transparentTaskbarActive = false;
+            try
+            {
+                TaskbarTransparencyConfig tbCfg = _state.Config.TaskbarTransparency;
+                if (tbCfg != null && tbCfg.Enabled)
+                {
+                    TaskbarEngineSnapshot tbSnap = TaskbarEngine.GetSnapshot(_state.Config);
+                    string eff = tbSnap != null && tbSnap.Attached ? (tbSnap.Effective ?? "") : "";
+                    transparentTaskbarActive = tbSnap != null && tbSnap.Attached
+                        && !string.IsNullOrEmpty(eff)
+                        && !string.Equals(eff, "normal", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { transparentTaskbarActive = false; }
+            bool useNativeStyle = !transparentTaskbarActive;
+            _useNativeStyle = useNativeStyle;
+            bool systemLightTheme = IsSystemLightTheme();
 
             List<DeviceState> all = _state.Snapshot();
             string headsetMode = _state.HeadsetStripDisplayMode;
@@ -513,6 +557,8 @@ namespace PeripheralBattery
             // 内容未变化时跳过整块分层窗口重绘（原先每 400ms 重建位图并 UpdateLayeredWindow，空闲时也持续占用 GDI/CPU）
             System.Text.StringBuilder sigB = new System.Text.StringBuilder();
             sigB.Append(GlassUi.Current.Key).Append('|').Append(_state.Config.Threshold).Append('|').Append(headsetMode).Append('|')
+                .Append("native=").Append(useNativeStyle ? "1" : "0").Append(':').Append(systemLightTheme ? "1" : "0").Append(':')
+                .Append(_pointerInside ? "1" : "0").Append('|')
                 .Append("audio=").Append(showAudio ? "1:" : "0:").Append(audioName).Append('|');
             sigB.Append("media=").Append(showMedia ? "1" : "0").Append(':').Append(mediaState).Append(':')
                 .Append(showMedia ? mediaRaw : "").Append(':').Append(showMedia ? mediaTime : "").Append(':')
@@ -541,12 +587,15 @@ namespace PeripheralBattery
             }
 
             float s = _scale;
-            float padL = 5f * s;
-            float padR = 5f * s;
-            float iconSize = 22f * s;
-            float iconGap = 3f * s;
-            float groupGap = 10f * s;
+            float padL = (useNativeStyle ? 8f : 5f) * s;
+            float padR = (useNativeStyle ? 8f : 5f) * s;
+            float iconSize = (useNativeStyle ? 21f : 22f) * s;
+            float iconGap = (useNativeStyle ? 4f : 3f) * s;
+            float groupGap = (useNativeStyle ? 12f : 10f) * s;
             float height = 27f * s;
+            Font font = useNativeStyle ? _nativeFont : _font;
+            Font symFont = useNativeStyle ? _nativeSymFont : _symFont;
+            Font smallFont = useNativeStyle ? _nativeSmallFont : _smallFont;
 
             float totalW = padL + padR;
             List<float> widths = new List<float>();
@@ -562,16 +611,16 @@ namespace PeripheralBattery
                 mf.FormatFlags |= StringFormatFlags.NoWrap;
                 if (showMedia)
                 {
-                    mediaLabel = FitMediaText(mg, mediaRaw, _font, 300f * s, mf);
-                    mediaLabelW = string.IsNullOrEmpty(mediaLabel) ? 0f : mg.MeasureString(mediaLabel, _font, 1000, mf).Width + 1f * s;
-                    mediaTimeW = string.IsNullOrEmpty(mediaTime) ? 0f : mg.MeasureString(mediaTime, _smallFont, 1000, mf).Width + 1f * s;
+                    mediaLabel = FitMediaText(mg, mediaRaw, font, 300f * s, mf);
+                    mediaLabelW = string.IsNullOrEmpty(mediaLabel) ? 0f : mg.MeasureString(mediaLabel, font, 1000, mf).Width + 1f * s;
+                    mediaTimeW = string.IsNullOrEmpty(mediaTime) ? 0f : mg.MeasureString(mediaTime, smallFont, 1000, mf).Width + 1f * s;
                     mediaW = iconSize + 4f * s + mediaLabelW + (mediaTimeW > 0f ? 8f * s + mediaTimeW : 0f) + 2f * s;
                     totalW += mediaW;
                     if (showAudio || items.Count > 0) totalW += groupGap;
                 }
                 if (showAudio)
                 {
-                    audioTextW = mg.MeasureString(audioShort, _font, 1000, mf).Width;
+                    audioTextW = mg.MeasureString(audioShort, font, 1000, mf).Width;
                     audioW = iconSize + iconGap + audioTextW + 1f * s;
                     totalW += audioW;
                     if (items.Count > 0) totalW += groupGap;
@@ -579,8 +628,8 @@ namespace PeripheralBattery
                 for (int i = 0; i < items.Count; i++)
                 {
                     if (i > 0) totalW += groupGap;
-                    float tw = mg.MeasureString(items[i].Text, _font, 1000, mf).Width;
-                    float sw2 = string.IsNullOrEmpty(items[i].Symbol) ? 0f : mg.MeasureString(items[i].Symbol, _symFont, 1000, mf).Width + 1.0f * s;
+                    float tw = mg.MeasureString(items[i].Text, font, 1000, mf).Width;
+                    float sw2 = string.IsNullOrEmpty(items[i].Symbol) ? 0f : mg.MeasureString(items[i].Symbol, symFont, 1000, mf).Width + 1.0f * s;
                     widths.Add(tw);
                     symWidths.Add(sw2);
                     totalW += iconSize + iconGap + sw2 + tw + 1f * s;
@@ -631,7 +680,7 @@ namespace PeripheralBattery
                 return;
             }
 
-            if (force || x != _lastX || y != _lastY || W != _lastW || H != _lastH)
+            if (force || x != _lastX || y != _lastY || W != _lastW || H != _lastH || useNativeStyle != _lastNativeStyle)
             {
                 _sampledDarkText = SampleTaskbarIsLight(x, y, W, H);
             }
@@ -639,7 +688,9 @@ namespace PeripheralBattery
             string colorMode = AppState.NormalizeStripColorMode(_state.Config.StripColorMode);
             Color customBase;
             bool hasCustom = TryParseStripColor(_state.Config.StripColorHex, out customBase);
-            if (colorMode == "dark") _darkText = true;
+            bool autoColor = colorMode == "auto" || string.IsNullOrEmpty(colorMode);
+            if (useNativeStyle && autoColor) _darkText = systemLightTheme;
+            else if (colorMode == "dark") _darkText = true;
             else if (colorMode == "light") _darkText = false;
             else if (colorMode == "custom" && hasCustom) _darkText = PerceivedLuma(customBase) < 145f;
             else _darkText = _sampledDarkText;
@@ -662,7 +713,26 @@ namespace PeripheralBattery
 
                     Color normal, muted, lowColor, symBlue, symGreen, outColor;
                     bool customActive = colorMode == "custom" && hasCustom;
-                    if (customActive)
+                    if (useNativeStyle && autoColor)
+                    {
+                        // 原生任务栏托盘风格：单色前景，不用主题色的蓝/绿图标，避免破坏系统任务栏统一感。
+                        if (_darkText)
+                        {
+                            normal = Color.FromArgb(255, 26, 26, 26);
+                            muted = Color.FromArgb(150, 26, 26, 26);
+                            lowColor = Color.FromArgb(255, 196, 43, 28);
+                        }
+                        else
+                        {
+                            normal = Color.FromArgb(255, 255, 255, 255);
+                            muted = Color.FromArgb(170, 255, 255, 255);
+                            lowColor = Color.FromArgb(255, 255, 153, 164);
+                        }
+                        symBlue = normal;
+                        symGreen = normal;
+                        outColor = normal;
+                    }
+                    else if (customActive)
                     {
                         normal = Color.FromArgb(255, customBase.R, customBase.G, customBase.B);
                         Color mixTarget = _darkText ? Color.FromArgb(255, 52, 64, 84) : Color.FromArgb(255, 170, 184, 204);
@@ -683,17 +753,34 @@ namespace PeripheralBattery
                     }
                     GlassTheme thStrip = GlassUi.Current;
 
-                    // 液态玻璃小胶囊底：浅底配深字、深底配浅字，保证复杂壁纸下文字/图标始终清晰（跟随主题色）
-                    RectangleF capRect = new RectangleF(0.5f, 0.5f, W - 1f, H - 1f);
-                    Color capTop = _darkText ? Color.FromArgb(162, 255, 255, 255) : Color.FromArgb(164, 15, 23, 42);
-                    Color capBottom = _darkText ? Color.FromArgb(124, thStrip.PrimaryLight) : Color.FromArgb(132, 30, 41, 59);
-                    Color capEdge = _darkText ? Color.FromArgb(205, 255, 255, 255) : Color.FromArgb(116, 255, 255, 255);
-                    using (GraphicsPath cap = IconPainter.RoundedRect(capRect, (H - 1f) / 2f))
-                    using (LinearGradientBrush capFill = new LinearGradientBrush(capRect, capTop, capBottom, 90f))
-                    using (Pen capPen = new Pen(capEdge, 1.1f))
+                    // 透明任务栏开启时保留液态玻璃小胶囊；关闭透明（原生任务栏）时不画常驻底，
+                    // 鼠标悬停才出现系统托盘同款淡圆角高亮，让电量条自然融入原任务栏。
+                    if (useNativeStyle)
                     {
-                        g.FillPath(capFill, cap);
-                        g.DrawPath(capPen, cap);
+                        // 1/255 的命中底：视觉上完全透明，但保证分层窗口空白处仍能接收悬停/点击事件。
+                        using (SolidBrush hit = new SolidBrush(Color.FromArgb(1, 0, 0, 0)))
+                            g.FillRectangle(hit, 0, 0, W, H);
+                        if (_pointerInside)
+                        {
+                            RectangleF hoverRect = new RectangleF(2f * s, 2f * s, W - 4f * s, H - 4f * s);
+                            using (GraphicsPath hp = IconPainter.RoundedRect(hoverRect, 6f * s))
+                            using (SolidBrush hb = new SolidBrush(_darkText ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(34, 255, 255, 255)))
+                                g.FillPath(hb, hp);
+                        }
+                    }
+                    else
+                    {
+                        RectangleF capRect = new RectangleF(0.5f, 0.5f, W - 1f, H - 1f);
+                        Color capTop = _darkText ? Color.FromArgb(162, 255, 255, 255) : Color.FromArgb(164, 15, 23, 42);
+                        Color capBottom = _darkText ? Color.FromArgb(124, thStrip.PrimaryLight) : Color.FromArgb(132, 30, 41, 59);
+                        Color capEdge = _darkText ? Color.FromArgb(205, 255, 255, 255) : Color.FromArgb(116, 255, 255, 255);
+                        using (GraphicsPath cap = IconPainter.RoundedRect(capRect, (H - 1f) / 2f))
+                        using (LinearGradientBrush capFill = new LinearGradientBrush(capRect, capTop, capBottom, 90f))
+                        using (Pen capPen = new Pen(capEdge, 1.1f))
+                        {
+                            g.FillPath(capFill, cap);
+                            g.DrawPath(capPen, cap);
+                        }
                     }
 
                     using (StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone())
@@ -711,13 +798,13 @@ namespace PeripheralBattery
                             IconPainter.DrawPlaybackIndicator(g, ib, mediaState, phase, mediaMain);
                             float mtx = _mediaRect.X + iconSize + 4f * s;
                             using (SolidBrush mb = new SolidBrush(mediaMain))
-                                g.DrawString(_mediaLabel, _font, mb, new RectangleF(mtx, -1.0f * s, _mediaLabelW + 4f * s, H + 2f * s), sf);
+                                g.DrawString(_mediaLabel, font, mb, new RectangleF(mtx, -1.0f * s, _mediaLabelW + 4f * s, H + 2f * s), sf);
                             mtx += _mediaLabelW;
                             if (_mediaTimeW > 0f)
                             {
                                 mtx += 8f * s;
                                 using (SolidBrush tb = new SolidBrush(mediaState == 1 ? normal : muted))
-                                    g.DrawString(_mediaTimeText, _smallFont, tb, new RectangleF(mtx, 0.2f * s, _mediaTimeW + 4f * s, H), sf);
+                                    g.DrawString(_mediaTimeText, smallFont, tb, new RectangleF(mtx, 0.2f * s, _mediaTimeW + 4f * s, H), sf);
                             }
                             if (mediaSnap != null && mediaSnap.HasSession && mediaSnap.DurationMs > 0 && mediaState != 0)
                             {
@@ -758,7 +845,7 @@ namespace PeripheralBattery
                             IconPainter.DrawSpeaker(g, spkRect, outColor, 1.7f * s);
                             ax += iconSize + iconGap;
                             using (SolidBrush ab = new SolidBrush(outColor))
-                                g.DrawString(_audioText, _font, ab, new RectangleF(ax, -1.0f * s, audioTextW + 6f * s, H + 2f * s), sf);
+                                g.DrawString(_audioText, font, ab, new RectangleF(ax, -1.0f * s, audioTextW + 6f * s, H + 2f * s), sf);
                             cx = itemsStartX;
                         }
                         for (int i = 0; i < items.Count; i++)
@@ -773,14 +860,14 @@ namespace PeripheralBattery
                             if (sw2 > 0f)
                             {
                                 using (SolidBrush sb2 = new SolidBrush(it.Full ? symGreen : symBlue))
-                                    g.DrawString(it.Symbol, _symFont, sb2, new RectangleF(cx - 1f * s, -0.6f * s, sw2 + 4f * s, H + 2f * s), sf);
+                                    g.DrawString(it.Symbol, symFont, sb2, new RectangleF(cx - 1f * s, -0.6f * s, sw2 + 4f * s, H + 2f * s), sf);
                                 cx += sw2;
                             }
                             float tw = widths[i];
                             RectangleF textRect = new RectangleF(cx, -1.0f * s, tw + 6f * s, H + 2f * s);
                             using (SolidBrush brush = new SolidBrush(color))
                             {
-                                g.DrawString(it.Text, _font, brush, textRect, sf);
+                                g.DrawString(it.Text, font, brush, textRect, sf);
                             }
                             cx += tw + 1f * s;
                         }
@@ -815,6 +902,7 @@ namespace PeripheralBattery
 
             _lastX = x; _lastY = y; _lastW = W; _lastH = H;
             _lastItemSig = itemSig;
+            _lastNativeStyle = useNativeStyle;
             EnsureTopMostAboveTaskbar();
 
             RefreshTooltip();
@@ -878,22 +966,36 @@ namespace PeripheralBattery
                 Native.RECT tb;
                 if (shell != IntPtr.Zero && Native.GetWindowRect(shell, out tb))
                 {
-                    int sx = tb.Right - (int)(70 * _scale);
-                    int sy = tb.Top + Math.Max(3, (int)(4 * _scale));
-                    if (sx > tb.Left && sy > tb.Top && sy < tb.Bottom - 1)
+                    // 多点采样电量条左侧空白任务栏区域，避免单点落到托盘图标/文字或电量条自身产生误判。
+                    int py = tb.Top + Math.Max(4, (int)Math.Round(Math.Min(H * 0.22f, tb.Height * 0.2f)));
+                    int[] offsets = new int[] { 18, 42, 66, 90, 114 };
+                    List<double> lums = new List<double>();
+                    for (int i = 0; i < offsets.Length; i++)
                     {
-                        using (Bitmap px = new Bitmap(1, 1))
-                        using (Graphics g = Graphics.FromImage(px))
+                        int px = x - (int)Math.Round(offsets[i] * _scale);
+                        if (px <= tb.Left + 6 || px >= tb.Right - 6) continue;
+                        if (py <= tb.Top + 2 || py >= tb.Bottom - 2) continue;
+                        using (Bitmap pxBmp = new Bitmap(1, 1))
+                        using (Graphics g = Graphics.FromImage(pxBmp))
                         {
-                            g.CopyFromScreen(sx, sy, 0, 0, new Size(1, 1));
-                            Color c = px.GetPixel(0, 0);
-                            double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
-                            return lum > 135;
+                            g.CopyFromScreen(px, py, 0, 0, new Size(1, 1));
+                            Color c = pxBmp.GetPixel(0, 0);
+                            lums.Add(0.299 * c.R + 0.587 * c.G + 0.114 * c.B);
                         }
+                    }
+                    if (lums.Count > 0)
+                    {
+                        lums.Sort();
+                        return lums[lums.Count / 2] > 135;
                     }
                 }
             }
             catch { }
+            return IsSystemLightTheme();
+        }
+
+        private static bool IsSystemLightTheme()
+        {
             try
             {
                 object v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0);

@@ -25,6 +25,7 @@ namespace PeripheralBattery
         public string NodeName = "";
         public string NodeLocation = "";
         public int NodeLatencyMs = -1;
+        public string NetworkName = "";
     }
 
     /// <summary>一次完整测速的结果。</summary>
@@ -48,17 +49,19 @@ namespace PeripheralBattery
         public string Grade = "";
         public string Advice = "";
         public string UploadNote = "";
+        public string NetworkName = "";
         public DateTime FinishedAt = DateTime.Now;
     }
 
     /// <summary>
     /// 掌外自研网络测速引擎（纯 C#，无第三方库、无外部进程），接入中国信通院「全球网测」官方节点：
-    ///   · 选点：调用官方 getIpLocSP.php 识别本机出口，再通过 mobilematch_many.php 获取官方推荐节点，
-    ///           对候选节点并发做 TCP 握手延迟探测，自动选延迟最低的可达节点；也支持手动指定官方节点；
-    ///   · 延迟：对节点做 1 次预热 + 8 次 TCP 握手采样，统计最小/平均/抖动/失败率；
+    ///   · 选点：控制接口强制 HTTPS + TLS 1.2+ 证书校验与 HMAC-SHA256 请求签名；官方 getIpLocSP.php 识别出口，
+    ///           mobilematch_many.php 获取推荐节点；候选按归属分档 → TCP 探测 → 前 6 个候选 HTTP HEAD 首包测速，
+    ///           同档内按「首包均值 + 0.35×抖动」选最优节点；也支持手动指定官方节点；
+    ///   · 延迟：对节点做 1 次预热 + 8 次 HTTP HEAD 首包采样（TTFB），统计最小/平均/抖动/失败率；
     ///   · 下行：8 路并发连接官方 1G 测速文件，2s 预热后 8s 稳态窗口，250ms 采样 + 1s 滑动窗口；
     ///   · 上行：4 路并发 multipart 流式上传（随机数据、不落盘），同样 2s 预热 + 8s 稳态窗口；
-    ///   · 结束：统一释放节点会话，全程不上报任何设备信息或本地数据。
+    ///   · 安全：会话标识随机生成并以 AES-256 + HMAC 加密落盘；请求附时间戳/Nonce/HMAC 签名；不上报任何设备信息。
     /// </summary>
     public sealed class NetworkSpeedTestEngine
     {
@@ -87,6 +90,7 @@ namespace PeripheralBattery
         private string _nodeName = "";
         private string _nodeLocation = "";
         private int _nodeLatency = -1;
+        private string _networkName = "";
 
         public CaictNodeSelection LastSelection { get { return _lastSelection; } }
 
@@ -129,20 +133,26 @@ namespace PeripheralBattery
                 {
                     if (File.Exists(path))
                     {
-                        string v = File.ReadAllText(path, Encoding.UTF8).Trim().ToUpperInvariant();
-                        if (IsValidImei(v)) { _imei = v; return _imei; }
+                        string plain = SpeedTestSecurity.ReadFile(path, true);
+                        string v = (plain ?? "").Trim().ToUpperInvariant();
+                        if (IsValidImei(v))
+                        {
+                            _imei = v;
+                            // 旧版明文设备标识首次读取后自动迁移为加密存储
+                            try
+                            {
+                                if (!SpeedTestSecurity.IsEncryptedText(File.ReadAllText(path, Encoding.UTF8)))
+                                    SpeedTestSecurity.WriteFile(path, v);
+                            }
+                            catch { }
+                            return _imei;
+                        }
                     }
                 }
                 catch { }
-                string seed = Guid.NewGuid().ToString("N") + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
-                string id = "TS" + Md5Hex(seed).Substring(0, 16).ToUpperInvariant();
+                string id = SpeedTestSecurity.NewPseudoImei();
                 _imei = id;
-                try
-                {
-                    Directory.CreateDirectory(AppPaths.DataDir);
-                    File.WriteAllText(path, id, new UTF8Encoding(false));
-                }
-                catch { }
+                try { SpeedTestSecurity.WriteFile(path, id); } catch { }
                 return _imei;
             }
         }
@@ -176,6 +186,7 @@ namespace PeripheralBattery
                 s.NodeName = _nodeName;
                 s.NodeLocation = _nodeLocation;
                 s.NodeLatencyMs = _nodeLatency;
+                s.NetworkName = _networkName;
                 cb(s);
             }
             catch { }
@@ -206,7 +217,11 @@ namespace PeripheralBattery
             _nodeName = "";
             _nodeLocation = "";
             _nodeLatency = -1;
-            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            _networkName = NetworkInfo.GetActiveNetworkName();
+            if (string.Equals(_networkName, "当前无网络", StringComparison.Ordinal))
+                throw new Exception("网络未连接，请检查网络设置");
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288; }
+            catch { try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { } }
 
             bool manual = pref != null && pref.IsManual;
             CaictNodeSelection sel = null;
@@ -259,7 +274,7 @@ namespace PeripheralBattery
                     lastErr = "[" + cand.DisplayName + "] " + (err ?? "节点拒绝会话");
                     continue;
                 }
-                Emit(onProgress, "latency", "正在测量 " + cand.DisplayName + " 的 TCP 握手延迟与抖动…", 0, 0, 0, 0, 0, 6.0);
+                Emit(onProgress, "latency", "正在测量 " + cand.DisplayName + " 的 HTTP 首包延迟与抖动…", 0, 0, 0, 0, 0, 6.0);
                 double p, j, mi, ma, lo;
                 try
                 {
@@ -278,7 +293,7 @@ namespace PeripheralBattery
                 if (badLatency)
                 {
                     CloseSession(cand, u);
-                    lastErr = "[" + cand.DisplayName + "] 握手延迟异常（平均 " + p.ToString("0") + " ms，失败率 " + lo.ToString("0") + "%）";
+                    lastErr = "[" + cand.DisplayName + "] HTTP 首包延迟异常（平均 " + p.ToString("0") + " ms，失败率 " + lo.ToString("0") + "%）";
                     continue;
                 }
                 chosen = cand;
@@ -340,6 +355,7 @@ namespace PeripheralBattery
                 r.NodePort = chosen.Port;
                 r.NodeAuto = !manual;
                 r.Server = chosen.DisplayName + (chosen.RegionText.Length > 0 ? " · " + chosen.RegionText : "");
+                r.NetworkName = _networkName;
                 r.FinishedAt = DateTime.Now;
                 r.Grade = GradeOf(dl, ul, ping, uploadFailed);
                 r.Advice = AdviceOf(dl, ul, ping, jitter, uploadFailed);
@@ -470,6 +486,16 @@ namespace PeripheralBattery
             }
         }
 
+        private static string SecurityHeaders(string method, string pathAndQuery, string imei, long ts)
+        {
+            string nonce = SpeedTestSecurity.NewNonce();
+            string sig = SpeedTestSecurity.SignRequest(method, pathAndQuery, imei, ts, nonce);
+            return "X-ZW-Ts: " + ts.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                + "X-ZW-Nonce: " + nonce + "\r\n"
+                + "X-ZW-Signature: " + sig + "\r\n"
+                + "X-ZW-Client: ZhangwaiHub/1.0.9\r\n";
+        }
+
         private static string OpenSession(CaictNode node, bool withToken, out string err)
         {
             err = "";
@@ -488,6 +514,7 @@ namespace PeripheralBattery
                 + "&app=" + AppName + "&token=" + token + "&pkg=" + Pkg;
             string req = "GET " + path + " HTTP/1.1\r\n"
                 + "Accept: */*\r\nConnection: close\r\n"
+                + SecurityHeaders("GET", path, imei, ts)
                 + "User-Agent: " + DownloadUa + "\r\n"
                 + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n";
             string body;
@@ -536,8 +563,10 @@ namespace PeripheralBattery
         private static void CloseSession(CaictNode node, string uuid)
         {
             if (node == null || string.IsNullOrEmpty(uuid)) return;
-            string req = "POST /speed/dovalid?key=" + uuid + " HTTP/1.1\r\n"
+            string path = "/speed/dovalid?key=" + uuid;
+            string req = "POST " + path + " HTTP/1.1\r\n"
                 + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                + SecurityHeaders("POST", path, "", UnixNow())
                 + "Connection: close\r\nContent-Length: 0\r\n\r\n";
             try { HttpRawText(node.Host, node.Port, req, 2500); } catch { }
         }
@@ -547,21 +576,22 @@ namespace PeripheralBattery
         private void MeasureLatency(CaictNode node, Action<SpeedTestSnapshot> cb, out double ping, out double jitter, out double minPing, out double maxPing, out double loss)
         {
             ping = jitter = minPing = maxPing = loss = 0;
-            // 1 次预热
-            try { CaictNodeCatalog.TcpConnectMs(node.Host, node.Port, 1200); } catch { }
+            // 1 次预热（丢弃第一次建连结果），随后 8 次 HTTP HEAD 首包采样：
+            // 口径参考 SpeedTestWorld TTFB 与华为/花瓣的轻量探测，统计 HTTP 响应首字节延迟、抖动、丢包率
+            try { CaictNodeCatalog.HttpFirstByteMs(node.Host, node.Port, 1200); } catch { }
             List<double> vals = new List<double>();
             int fails = 0;
             for (int i = 0; i < LatencySamples && !_cancel; i++)
             {
-                double ms = CaictNodeCatalog.TcpConnectMs(node.Host, node.Port, 1200);
+                double ms = CaictNodeCatalog.HttpFirstByteMs(node.Host, node.Port, 1200);
                 if (ms > 0 && ms < 5000) vals.Add(ms); else fails++;
                 double cur = vals.Count > 0 ? Avg(vals) : 0;
-                Emit(cb, "latency", "正在测量 TCP 握手延迟…（" + (i + 1) + "/" + LatencySamples + "）", 0, 0, 0, cur, 0, 6.0 + 6.0 * (i + 1) / LatencySamples);
+                Emit(cb, "latency", "正在测量 HTTP 首包延迟…（" + (i + 1) + "/" + LatencySamples + "）", 0, 0, 0, cur, 0, 6.0 + 6.0 * (i + 1) / LatencySamples);
                 if (i + 1 < LatencySamples && !_cancel) Thread.Sleep(35);
             }
             if (_cancel) return;
-            loss = fails * 100.0 / (LatencySamples + 1);
-            if (vals.Count == 0) throw new Exception("无法连接测速节点，请检查网络或稍后重试");
+            loss = fails * 100.0 / LatencySamples;
+            if (vals.Count == 0) throw new Exception("测速节点 HTTP 无响应，请检查网络或稍后重试");
             double sum = 0, min = double.MaxValue, max = 0;
             for (int i = 0; i < vals.Count; i++)
             {
@@ -781,8 +811,10 @@ namespace PeripheralBattery
                     c.ReceiveTimeout = 1500;
                     c.SendTimeout = 3000;
                     if (!tr.Register(c)) { c = null; break; }
-                    string req = "GET /speed/File(1G).dl?r=" + UnixNow().ToString(CultureInfo.InvariantCulture) + "&key=" + uuid + " HTTP/1.1\r\n"
+                    string path = "/speed/File(1G).dl?r=" + UnixNow().ToString(CultureInfo.InvariantCulture) + "&key=" + uuid;
+                    string req = "GET " + path + " HTTP/1.1\r\n"
                         + "Accept: */*\r\nConnection: close\r\n"
+                        + SecurityHeaders("GET", path, "", UnixNow())
                         + "User-Agent: " + DownloadUa + "\r\n"
                         + "Host: " + HostHeader(node.Host) + ":" + node.Port.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n";
                     byte[] rb = Encoding.ASCII.GetBytes(req);
@@ -820,8 +852,10 @@ namespace PeripheralBattery
                 c.SendTimeout = 2500;
                 c.ReceiveTimeout = 2500;
                 if (!tr.Register(c)) { c = null; return; }
-                string head = "POST /speed/doAnalsLoad.do HTTP/1.1\r\n"
+                string uploadPath = "/speed/doAnalsLoad.do";
+                string head = "POST " + uploadPath + " HTTP/1.1\r\n"
                     + "Connection: close\r\nCache-Control: no-cache\r\nCharset: UTF-8\r\n"
+                    + SecurityHeaders("POST", uploadPath, "", UnixNow())
                     + "Key: " + uuid + "\r\n"
                     + "Content-Type: multipart/form-data;boundary=" + Boundary + "\r\n"
                     + "User-Agent: " + UploadUa + "\r\n"
