@@ -1256,10 +1256,7 @@ namespace PeripheralBattery
                     if (next.Length > 0 && next != v.Text) { v.Aux = next; v.AuxIsNextLine = true; }
                 }
             }
-            long span = Math.Max(300, cur.EndMs - cur.TimeMs);
-            float sp = (float)(pos - cur.TimeMs) / span;
-            if (sp < 0f) sp = 0f;
-            if (sp > 1f) sp = 1f;
+            float sp = TaskbarLyricsLibrary.LineProgress(cur, pos);
             v.ScrollProgress = sp;
             if (cfg.SimulateChar) v.Progress = sp;
             else v.Progress = 1f;
@@ -5547,8 +5544,7 @@ namespace PeripheralBattery
                     if (hasOwnText && cfg != null && cfg.SimulateChar)
                     {
                         spanMs = Math.Max(300, cur.EndMs - cur.TimeMs);
-                        float sp = (float)(posMs - cur.TimeMs) / spanMs;
-                        progress = Math.Max(0f, Math.Min(1f, sp));
+                        progress = TaskbarLyricsLibrary.LineProgress(cur, posMs);
                     }
                     string prevText = "";
                     for (int i = idx - 1; i >= 0; i--)

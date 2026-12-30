@@ -53,6 +53,13 @@ namespace PeripheralBattery
         public bool AutoCleanCache = true;
         public string LastCleanUtc = "";
         public long LastCleanFreedBytes = 0;
+        // 掌外内置在线更新：自动更新开关、最近检查时间、下载计数缓存与已提示版本
+        public bool AutoUpdate = true;
+        public string LastAppUpdateCheckUtc = "";
+        public long AppUpdateTotalDownloads = 0;
+        public long AppUpdateLatestDownloads = 0;
+        public string AppUpdateStatsVersion = "";
+        public string LastAppUpdateNotified = "";
     }
 
     public sealed class ConnectionNotice
@@ -292,22 +299,43 @@ namespace PeripheralBattery
             if (Config.RemovedDeviceKeys != null)
                 for (int i = 0; i < Config.RemovedDeviceKeys.Count; i++)
                     if (!string.IsNullOrEmpty(Config.RemovedDeviceKeys[i])) _removedKeys.Add(Config.RemovedDeviceKeys[i]);
-            AddSeed("eweadn:x87", "前行者 X87 键盘", DeviceKind.Keyboard, "2.4G 接收器", "内置 EWEADN / Sonix 驱动", false);
-            AddSeed("huawei:cd26se", "华为 CD26 SE 鼠标", DeviceKind.Mouse, "2.4G 接收器", "内置华为 FF1C 驱动", false);
-            DeviceState seed;
-            if (_map.TryGetValue("eweadn:x87", out seed)) seed.VidPid = "0C45:FEFE";
-            if (_map.TryGetValue("huawei:cd26se", out seed)) seed.VidPid = "12D1:10D1";
+            // 不在启动时预置任何设备卡片：前行者 X87、华为 CD26 SE 等内置 2.4G / 蓝牙设备
+            // 只有在实际检测到接收器或真实蓝牙连接后才动态建档，避免在未连接这些设备的电脑上出现幽灵卡片。
             try { OnlineDriverIndex.Shared.Load(); } catch { }
             try { DeviceProfileStore.Shared.WarmUp(); } catch { }
             LoadCache();
         }
 
-        private void AddSeed(string key, string name, DeviceKind kind, string via, string source, bool extra)
+        /// <summary>实际检测到前行者 X87 2.4G 接收器时动态创建内置卡片。</summary>
+        private bool EnsureEweadnX87Locked()
         {
-            DeviceState d = new DeviceState();
-            d.Key = key; d.Name = name; d.Kind = kind; d.Via = via; d.Source = source; d.IsExtra = extra;
-            d.Note = "等待设备唤醒";
-            _map[key] = d;
+            lock (_lock)
+            {
+                if (_map.ContainsKey("eweadn:x87")) return true;
+                if (_removedKeys.Contains("eweadn:x87")) return false;
+                DeviceState d = new DeviceState();
+                d.Key = "eweadn:x87"; d.Name = "前行者 X87 键盘"; d.Kind = DeviceKind.Keyboard;
+                d.Via = "2.4G 接收器"; d.Source = "内置 EWEADN / Sonix 驱动";
+                d.VidPid = "0C45:FEFE"; d.IsExtra = false; d.Note = "等待设备唤醒";
+                _map[d.Key] = d;
+                return true;
+            }
+        }
+
+        /// <summary>实际检测到华为 CD26 SE 的 2.4G 接收器或蓝牙连接时动态创建内置卡片。</summary>
+        private bool EnsureHuaweiCd26SeLocked()
+        {
+            lock (_lock)
+            {
+                if (_map.ContainsKey("huawei:cd26se")) return true;
+                if (_removedKeys.Contains("huawei:cd26se")) return false;
+                DeviceState d = new DeviceState();
+                d.Key = "huawei:cd26se"; d.Name = "华为 CD26 SE 鼠标"; d.Kind = DeviceKind.Mouse;
+                d.Via = "2.4G 接收器"; d.Source = "内置华为 FF1C 驱动";
+                d.VidPid = "12D1:10D1"; d.IsExtra = false; d.Note = "等待设备唤醒";
+                _map[d.Key] = d;
+                return true;
+            }
         }
 
         private AppConfig LoadConfig()
@@ -352,6 +380,12 @@ namespace PeripheralBattery
                         if (text.IndexOf("AutoCleanCache", StringComparison.Ordinal) < 0) cfg.AutoCleanCache = true;
                         if (cfg.LastCleanUtc == null) cfg.LastCleanUtc = "";
                         if (cfg.LastCleanFreedBytes < 0) cfg.LastCleanFreedBytes = 0;
+                        if (text.IndexOf("AutoUpdate", StringComparison.Ordinal) < 0) cfg.AutoUpdate = true;
+                        if (cfg.LastAppUpdateCheckUtc == null) cfg.LastAppUpdateCheckUtc = "";
+                        if (cfg.AppUpdateTotalDownloads < 0) cfg.AppUpdateTotalDownloads = 0;
+                        if (cfg.AppUpdateLatestDownloads < 0) cfg.AppUpdateLatestDownloads = 0;
+                        if (cfg.AppUpdateStatsVersion == null) cfg.AppUpdateStatsVersion = "";
+                        if (cfg.LastAppUpdateNotified == null) cfg.LastAppUpdateNotified = "";
                         return cfg;
                     }
                 }
@@ -1180,6 +1214,7 @@ namespace PeripheralBattery
                 }
                 else
                 {
+                    EnsureEweadnX87Locked();
                     EweadnX87Driver driver = new EweadnX87Driver();
                     DeviceQueryResult r = driver.Query(coll);
                     ok = r.HasPercent;
@@ -1215,7 +1250,8 @@ namespace PeripheralBattery
             if (n.Contains("keyboard") || n.Contains("键盘") || n.Contains("keychron")) return DeviceKind.Keyboard;
             if (DeviceProfileStore.LooksLikeSpeakerName(name)) return DeviceKind.Speaker;
             if (n.Contains("airpods") || n.Contains("freebuds") || n.Contains("wi-sp") || n.Contains("wh-") || n.Contains("wf-")
-                || n.Contains("mdr-") || n.Contains("headphone") || n.Contains("headset") || n.Contains("buds") || n.Contains("耳机"))
+                || n.Contains("mdr-") || n.Contains("headphone") || n.Contains("headset") || n.Contains("buds")
+                || n.Contains("tws") || n.Contains("耳机"))
                 return DeviceKind.Headset;
             return DeviceKind.Other;
         }
@@ -1639,6 +1675,7 @@ namespace PeripheralBattery
                     }
                 }
 
+                if (cd26BtConnected) EnsureHuaweiCd26SeLocked();
                 DeviceState cd;
                 if (_map.TryGetValue("huawei:cd26se", out cd))
                 {
@@ -1858,6 +1895,7 @@ namespace PeripheralBattery
                     }
                     else
                     {
+                        EnsureHuaweiCd26SeLocked();
                         HuaweiCd26Driver driver = new HuaweiCd26Driver();
                         DeviceQueryResult r = driver.Query(coll);
                         ok = r.HasPercent;
@@ -2822,7 +2860,7 @@ namespace PeripheralBattery
             for (int i = 0; i < devices.Count; i++)
             {
                 DeviceState d = devices[i];
-                if (d == null || !d.Connected) continue;
+                if (d == null) continue;
                 string name = (d.Name ?? "").Trim();
                 if (name.Length == 0) continue;
                 string token = d.Key + "|" + name + "|" + ((int)d.Kind);
@@ -2838,17 +2876,17 @@ namespace PeripheralBattery
                 // 不再用通用网页搜索结果覆盖插件资料/驱动，避免把“小度智能音箱 2S”错写成通用蓝牙音响参数。
                 DeviceProfile prof = d.Profile;
                 bool pluginOwnedProfile = !string.IsNullOrEmpty(d.PluginIcon) && prof != null && prof.HasFacts();
+                bool needsDriver = DeviceProfileStore.NeedsDriverLookup(prof);
                 if (d.Key != null && d.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
                 {
                     // 外接设备：连接时已用 PnP + 在线驱动索引即时生成名称/硬件 ID/驱动/资料来源；
-                    // 只有未匹配到驱动索引时才后台联网查找专用驱动，不拿通用名称覆盖已识别的硬件信息。
-                    if (!pluginOwnedProfile && (prof == null || !prof.Verified || string.IsNullOrEmpty(prof.DriverName)))
+                    // 未命中专用驱动时后台自动用「厂商名 + 通用名 + 硬件 ID」联网查找，不拿通用名称覆盖已识别的硬件信息。
+                    if (!pluginOwnedProfile && needsDriver)
                         EnsureAudioDriverAsync(d.Key, name, d.Kind);
                     continue;
                 }
                 if (!pluginOwnedProfile) EnsureAudioProfileAsync(d.Key, name, d.Kind);
-                bool hasVerifiedDriver = prof != null && !string.IsNullOrEmpty(prof.DriverName) && prof.Verified;
-                if (!pluginOwnedProfile && !hasVerifiedDriver)
+                if (!pluginOwnedProfile && needsDriver)
                     EnsureAudioDriverAsync(d.Key, name, d.Kind);
             }
         }
@@ -2918,10 +2956,15 @@ namespace PeripheralBattery
         private void EnsureAudioDriverAsync(string key, string name, DeviceKind kind)
         {
             string lookupVidPid = "";
+            string lookupBrand = "";
             lock (_lock)
             {
                 DeviceState cur;
-                if (_map.TryGetValue(key, out cur) && cur != null && !string.IsNullOrEmpty(cur.VidPid)) lookupVidPid = cur.VidPid;
+                if (_map.TryGetValue(key, out cur) && cur != null)
+                {
+                    if (!string.IsNullOrEmpty(cur.VidPid)) lookupVidPid = cur.VidPid;
+                    if (cur.Profile != null && !string.IsNullOrEmpty(cur.Profile.Brand)) lookupBrand = cur.Profile.Brand;
+                }
             }
             if (string.IsNullOrEmpty(lookupVidPid)) lookupVidPid = XiberiaDevices.VidPidFromKey(key);
             DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, lookupVidPid, false, delegate(DeviceProfile p)
@@ -2963,7 +3006,7 @@ namespace PeripheralBattery
                     RaiseChanged();
                     EmitUpdateFor(key);
                 }
-            }, Log);
+            }, Log, lookupBrand);
         }
 
         /// <summary>手动联网检索结束后，把最新资料同步到主界面卡片并触发重绘（所有设备类型）。</summary>

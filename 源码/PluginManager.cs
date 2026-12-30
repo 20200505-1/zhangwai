@@ -694,7 +694,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.5";
+            req.UserAgent = "ZhangwaiHub/1.0.6";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -708,7 +708,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.5";
+            req.UserAgent = "ZhangwaiHub/1.0.6";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())

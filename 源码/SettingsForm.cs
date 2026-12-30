@@ -54,15 +54,17 @@ namespace PeripheralBattery
         private bool _dragging;
         private Point _dragOffset;
 
-        private readonly float[] _toggleAnim = new float[9];
+        private readonly float[] _toggleAnim = new float[10];
         // v18.64：过渡动画状态（弹簧速度 / 悬停渐变 / 滚动惯性 / 插件状态过渡）
-        private readonly float[] _toggleVel = new float[9];
+        private readonly float[] _toggleVel = new float[10];
         private readonly Dictionary<string, float> _hoverAnim = new Dictionary<string, float>(StringComparer.Ordinal);
         private float _scrollVel;
 
         public Action TestAlertRequested;
         public Action OpenDataFolderRequested;
         public Action ExitRequested;
+        // 用户确认立即重启应用已下载的新版本
+        public Action ApplyUpdateRequested;
 
         // v18.22 布局区域（随内容滚动，坐标已叠加 -_scrollY）
         private readonly RectangleF _closeBtn = new RectangleF(W - 56f, 18f, 34f, 34f);
@@ -71,8 +73,10 @@ namespace PeripheralBattery
         private RectangleF _cardAbout;
         private float _cardAboutBaseY;
         private RectangleF _btnAboutUpdate, _btnAboutFeedback, _btnAboutSite, _btnAboutGithub, _btnAboutGitee;
+        private RectangleF _toggleRow9, _switch9;
         private bool _aboutChecking;
-        private string _aboutStatus = "点击「检查更新」联网获取掌外最新版本；更新前会由你确认，不会自动下载或替换正在运行的程序。";
+        private bool _aboutDownloading;
+        private string _aboutStatus = "点击「检查更新」联网获取掌外最新版本；开启自动更新后会在后台自动下载，重启或下次启动时自动安装。";
         private string _aboutUpdateUrl = "";
         private Bitmap _aboutQrWechat, _aboutQrAlipay, _aboutLogo;
         private const string AboutThanksText = "掌外由个人开发者持续维护，坚持绿色免安装、无广告、无强制登录。如果它帮到了你，欢迎扫码请开发者喝杯咖啡；每一份心意都会用于后续开发、设备测试与服务开销，感谢你的理解与支持！";
@@ -234,6 +238,7 @@ namespace PeripheralBattery
             _aboutQrAlipay = LoadEmbeddedBitmap("PeripheralBattery.donate_alipay.png");
             _aboutLogo = LoadEmbeddedBitmap("PeripheralBattery.app_logo.png");
             GlassUi.AppearanceChanged += OnAppearanceChanged;
+            try { AppUpdater.StatusChanged += OnUpdaterStatusChanged; } catch { }
 
             try
             {
@@ -246,6 +251,16 @@ namespace PeripheralBattery
             catch { _winH = 712f; }
             RefreshAudioEndpoints(false);
             RefreshTaskbarStatusNow();
+            try
+            {
+                PendingUpdate pend = AppUpdater.LoadPending();
+                if (pend != null && AppUpdateService.CompareVersions(pend.Version, AppUpdateService.CurrentVersion) > 0
+                    && !string.IsNullOrEmpty(AppUpdater.FindStagedExe(pend.StagedDir)))
+                    _aboutStatus = _state.Config.AutoUpdate
+                        ? "新版本 " + pend.Version + " 已下载完成，重启或下次启动时自动更新。"
+                        : "新版本 " + pend.Version + " 已下载完成，点击「检查软件更新」可立即重启安装。";
+            }
+            catch { }
             // 默认选中当前真正生效的场景（例如开着设置窗口时是「有窗口」），避免改了「桌面」却看不到变化
             _selectedTbState = _tbActiveStateIndex;
             RefreshPlugins(false);
@@ -342,16 +357,18 @@ namespace PeripheralBattery
             // v18.69.0：关于卡片（位于驱动与数据下方）
             float aboutY = _cardDriverBaseY + 148f + 10f;
             _cardAboutBaseY = aboutY;
-            const float aboutH = 486f;
+            const float aboutH = 544f;
             _cardAbout = new RectangleF(24f, aboutY + oy, W - 48f, aboutH);
             float abX = _cardAbout.X + 22f, abY = _cardAbout.Y;
             float abGap = 8f;
             float abBtnW = (_cardAbout.Width - 44f - abGap * 4f) / 5f;
-            _btnAboutUpdate = new RectangleF(abX, abY + 144f, abBtnW, 34f);
-            _btnAboutFeedback = new RectangleF(abX + (abBtnW + abGap), abY + 144f, abBtnW, 34f);
-            _btnAboutSite = new RectangleF(abX + (abBtnW + abGap) * 2f, abY + 144f, abBtnW, 34f);
-            _btnAboutGithub = new RectangleF(abX + (abBtnW + abGap) * 3f, abY + 144f, abBtnW, 34f);
-            _btnAboutGitee = new RectangleF(abX + (abBtnW + abGap) * 4f, abY + 144f, abBtnW, 34f);
+            _toggleRow9 = new RectangleF(abX, abY + 140f, _cardAbout.Width - 44f, 30f);
+            _switch9 = new RectangleF(abX + _cardAbout.Width - 44f - 44f, abY + 143f, 44f, 24f);
+            _btnAboutUpdate = new RectangleF(abX, abY + 180f, abBtnW, 34f);
+            _btnAboutFeedback = new RectangleF(abX + (abBtnW + abGap), abY + 180f, abBtnW, 34f);
+            _btnAboutSite = new RectangleF(abX + (abBtnW + abGap) * 2f, abY + 180f, abBtnW, 34f);
+            _btnAboutGithub = new RectangleF(abX + (abBtnW + abGap) * 3f, abY + 180f, abBtnW, 34f);
+            _btnAboutGitee = new RectangleF(abX + (abBtnW + abGap) * 4f, abY + 180f, abBtnW, 34f);
             _contentHeight = aboutY + aboutH + 22f;
             _maxScroll = Math.Max(0f, _contentHeight - (_winH - 16f));
             if (_scrollY > _maxScroll) _scrollY = _maxScroll;
@@ -643,6 +660,7 @@ namespace PeripheralBattery
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             try { GlassUi.AppearanceChanged -= OnAppearanceChanged; } catch { }
+            try { AppUpdater.StatusChanged -= OnUpdaterStatusChanged; } catch { }
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
             try { if (_backdropCache != null) { _backdropCache.Dispose(); _backdropCache = null; } } catch { }
@@ -666,6 +684,7 @@ namespace PeripheralBattery
             if (idx == 3) return c.ConnectPopup;
             if (idx == 6 || idx == 8) return c.ShowTaskbarMedia;
             if (idx == 7) return c.AutoCleanCache;
+            if (idx == 9) return c.AutoUpdate;
             TaskbarTransparencyConfig tb = c.TaskbarTransparency;
             if (tb == null) return false;
             if (idx == 4) return tb.Enabled;
@@ -925,7 +944,7 @@ namespace PeripheralBattery
             // v18.68.4：画面静止片刻（悬停/弹簧/滚动全部停稳 180ms）后，趁机把滚动内容层预渲染好，下一次滚轮从第一帧起就顺滑
             if (Visible && !animating && !_fastScrollFrame && _scrollY == _scrollTargetY && _scrollVel == 0f
                 && !_dragging && _pressedKey.Length == 0 && _pluginConfirmId.Length == 0
-                && !_pluginBusy && !_cleanBusy && !_driverChecking && !_updatingIndex && !_aboutChecking
+                && !_pluginBusy && !_cleanBusy && !_driverChecking && !_updatingIndex && !_aboutChecking && !_aboutDownloading
                 && nowMs - _lastContentBuildMs > 260.0 && nowMs - _contentDirtyAtMs > 180.0
                 && (_contentLayerDirty || !string.Equals(_contentLayerSig, ContentSig(), StringComparison.Ordinal))
                 && HoverSettled() && ToggleSettled() && PluginVisualsSettled())
@@ -956,6 +975,7 @@ namespace PeripheralBattery
             if (_toggleRow6.Contains(pt)) return "toggle6";
             if (_toggleRow7.Contains(pt)) return "toggle7";
             if (_toggleRow8.Contains(pt)) return "toggle8";
+            if (_toggleRow9.Contains(pt)) return "toggle9";
             for (int i = 0; i < _pluginRows.Count; i++)
             {
                 PluginRowView pr = _pluginRows[i];
@@ -1459,6 +1479,30 @@ namespace PeripheralBattery
                 Invalidate();
                 return;
             }
+            else if (idx == 9)
+            {
+                c.AutoUpdate = !c.AutoUpdate;
+                _state.SaveConfig();
+                if (c.AutoUpdate)
+                {
+                    PendingUpdate pend = AppUpdater.LoadPending();
+                    if (pend != null && AppUpdateService.CompareVersions(pend.Version, AppUpdateService.CurrentVersion) > 0)
+                        _aboutStatus = "已开启自动更新：新版本 " + pend.Version + " 已下载，重启或下次启动时自动安装。";
+                    else
+                        _aboutStatus = "已开启自动更新：后台检查并自动下载，重启或下次启动时自动安装。";
+                }
+                else
+                {
+                    PendingUpdate pend0 = AppUpdater.LoadPending();
+                    bool hasPending = pend0 != null && AppUpdateService.CompareVersions(pend0.Version, AppUpdateService.CurrentVersion) > 0;
+                    _aboutStatus = hasPending
+                        ? "已关闭自动更新：新版本 " + pend0.Version + " 已下载但不会自动安装，点击「检查软件更新」可立即重启安装。"
+                        : "已关闭自动更新：仍可手动点击「检查软件更新」下载并安装。";
+                }
+                MarkContentDirty();
+                Invalidate();
+                return;
+            }
             _state.RaiseChanged();
             Invalidate();
         }
@@ -1867,9 +1911,25 @@ namespace PeripheralBattery
             });
         }
 
+        private void OnUpdaterStatusChanged(string status)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated || string.IsNullOrEmpty(status)) return;
+                BeginInvoke(new Action(delegate
+                {
+                    if (IsDisposed || _aboutChecking) return;
+                    _aboutStatus = status;
+                    MarkContentDirty();
+                    Invalidate();
+                }));
+            }
+            catch { }
+        }
+
         private void CheckAppUpdates()
         {
-            if (_aboutChecking) return;
+            if (_aboutChecking || _aboutDownloading) return;
             _aboutChecking = true;
             _aboutStatus = "正在联网检查掌外最新版本…";
             MarkContentDirty();
@@ -1887,24 +1947,42 @@ namespace PeripheralBattery
                         if (res != null && res.Ok)
                         {
                             _aboutUpdateUrl = res.DownloadUrl ?? "";
+                            AppConfig cfg = _state.Config;
+                            cfg.LastAppUpdateCheckUtc = DateTime.UtcNow.ToString("o");
+                            if (res.HasDownloadStats)
+                            {
+                                cfg.AppUpdateTotalDownloads = res.TotalDownloads;
+                                cfg.AppUpdateLatestDownloads = res.LatestDownloads;
+                                cfg.AppUpdateStatsVersion = res.LatestVersion ?? "";
+                            }
+                            _state.SaveConfig();
+                            string statsText = res.HasDownloadStats
+                                ? AppUpdateService.FormatDownloadStats(res.TotalDownloads, res.LatestDownloads, res.LatestVersion, true)
+                                : AppUpdateService.FormatDownloadStats(cfg.AppUpdateTotalDownloads, cfg.AppUpdateLatestDownloads, cfg.AppUpdateStatsVersion,
+                                    cfg.AppUpdateStatsVersion.Length > 0 || cfg.AppUpdateTotalDownloads > 0 || cfg.AppUpdateLatestDownloads > 0);
                             if (res.HasUpdate)
                             {
-                                _aboutStatus = "发现新版本 " + res.LatestVersion + "（当前 " + res.LocalVersion + "，" + stamp + " 检查）";
+                                _aboutStatus = "发现新版本 " + res.LatestVersion + "（当前 " + res.LocalVersion + "，" + stamp + " 检查）" + (res.HasDownloadStats ? " · GitHub 累计下载 " + res.TotalDownloads + " 次" : "");
                                 _state.Log("app update check: " + res.Message);
                                 MarkContentDirty();
                                 Invalidate();
                                 string body = "发现掌外新版本：" + res.LatestVersion + "\n当前版本：" + res.LocalVersion
                                     + (res.Notes.Length > 0 ? "\n\n更新说明：\n" + res.Notes : "")
-                                    + "\n\n是否打开发布页获取新版本？\n（程序不会自动下载或替换正在运行的文件；覆盖安装时原有配置、已接收文件与设备资料保持不变。）";
+                                    + "\n\n" + statsText
+                                    + "\n\n选择「是」：立即下载并自动更新（更新完成后自动删除旧的更新安装包；配置、设备资料与任务栏设置保持不变）。"
+                                    + "\n选择「否」：打开发布页手动下载。";
                                 if (MessageBox.Show(this, body, "发现软件更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                                    StartAppUpdateDownload(res);
+                                else
                                     OpenUrl(string.IsNullOrEmpty(_aboutUpdateUrl) ? res.ReleaseUrl : _aboutUpdateUrl);
                             }
                             else
                             {
-                                _aboutStatus = "已是最新版本 " + res.LocalVersion + "（" + stamp + " 检查）";
+                                _aboutStatus = "已是最新版本 " + res.LocalVersion + "（" + stamp + " 检查）" + (res.HasDownloadStats ? " · GitHub 累计下载 " + res.TotalDownloads + " 次" : "");
                                 MarkContentDirty();
                                 Invalidate();
-                                MessageBox.Show(this, "当前已是最新版本：" + res.LocalVersion + "\n检查时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                                MessageBox.Show(this, "当前已是最新版本：" + res.LocalVersion + "\n" + statsText
+                                    + "\n检查时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                                     "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                         }
@@ -1915,6 +1993,69 @@ namespace PeripheralBattery
                             Invalidate();
                             MessageBox.Show(this, (res != null && !string.IsNullOrEmpty(res.Message) ? res.Message : "联网检查失败") + "\n\n检查时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                                 "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void StartAppUpdateDownload(AppUpdateResult res)
+        {
+            if (res == null || _aboutDownloading) return;
+            if (AppUpdater.IsBusy)
+            {
+                MessageBox.Show(this, "已有更新任务正在进行，请稍候。", "掌外更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            _aboutDownloading = true;
+            _aboutStatus = "正在准备下载 " + res.LatestVersion + " 更新包…";
+            MarkContentDirty();
+            Invalidate();
+            AppUpdater.DownloadAndStageAsync(res, delegate(string line) { try { _state.Log("app update: " + line); } catch { } }, delegate(bool ok, string msg)
+            {
+                try
+                {
+                    if (!IsHandleCreated || IsDisposed) return;
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (IsDisposed) return;
+                        _aboutDownloading = false;
+                        if (ok)
+                        {
+                            _aboutStatus = msg + "；旧更新安装包已清理。";
+                            MarkContentDirty();
+                            Invalidate();
+                            _state.Log("app update ready: " + msg);
+                            bool autoOn = _state.Config.AutoUpdate;
+                            string body = "新版本 " + res.LatestVersion + " 已下载并校验完成，旧的更新安装包已自动清理。\n\n是否立即重启并应用更新？\n选择「是」：立即关闭掌外并自动完成更新后重新打开。\n选择「否」："
+                                + (autoOn ? "稍后更新（下次启动掌外时会自动安装新版本）。" : "稍后更新（开启自动更新或重新点击「检查软件更新」后再安装）。")
+                                + "\n\n配置、设备资料、插件与任务栏设置都会保留，更新完成后会清理本次安装包与暂存文件。";
+                            if (MessageBox.Show(this, body, "更新已准备就绪", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                            {
+                                if (ApplyUpdateRequested != null) ApplyUpdateRequested();
+                                else
+                                {
+                                    string err;
+                                    if (!AppUpdater.TryLaunchApply(System.Diagnostics.Process.GetCurrentProcess().Id, out err))
+                                        MessageBox.Show(this, "无法启动更新程序：" + err, "掌外更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                }
+                            }
+                            else
+                            {
+                                _aboutStatus = autoOn
+                                    ? "新版本 " + res.LatestVersion + " 已下载完成，下次启动掌外时自动更新。"
+                                    : "新版本 " + res.LatestVersion + " 已下载完成，重新点击「检查软件更新」可立即重启安装。";
+                                MarkContentDirty();
+                                Invalidate();
+                            }
+                        }
+                        else
+                        {
+                            _aboutStatus = "自动更新失败：" + msg;
+                            MarkContentDirty();
+                            Invalidate();
+                            MessageBox.Show(this, "自动更新失败：" + msg + "\n\n可打开发布页手动下载，或稍后重试。", "更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
                     }));
                 }
@@ -2739,7 +2880,9 @@ namespace PeripheralBattery
             sb.Append(_pluginSig).Append('|').Append(_pluginStatus).Append('|').Append(_pluginRows.Count).Append('|');
             sb.Append(_cleanStatus).Append('|').Append(_cleanScan != null ? _cleanScan.Signature : "").Append('|');
             sb.Append(_driverStatus).Append('|').Append(_driverChecking ? '1' : '0').Append('|').Append(_updatingIndex ? '1' : '0');
-            sb.Append(_aboutStatus).Append('|').Append(_aboutChecking ? '1' : '0').Append('|').Append(_aboutUpdateUrl).Append('|').Append(AppUpdateService.CurrentVersion);
+            sb.Append(_aboutStatus).Append('|').Append(_aboutChecking ? '1' : '0').Append('|').Append(_aboutDownloading ? '1' : '0').Append('|').Append(_aboutUpdateUrl).Append('|').Append(AppUpdateService.CurrentVersion);
+            AppConfig ac = _state != null ? _state.Config : null;
+            if (ac != null) sb.Append('|').Append(ac.AppUpdateTotalDownloads).Append('|').Append(ac.AppUpdateLatestDownloads).Append('|').Append(ac.AppUpdateStatsVersion ?? "").Append('|').Append(ac.AutoUpdate ? '1' : '0');
             return sb.ToString();
         }
 
@@ -2805,7 +2948,7 @@ namespace PeripheralBattery
         {
             if (_scrollY == _scrollTargetY && _scrollVel == 0f) return false;
             if (_pressedKey.Length > 0 || _dragging) return false;
-            if (_pluginConfirmId.Length > 0 || _pluginBusy || _cleanBusy || _driverChecking || _updatingIndex || _aboutChecking) return false;
+            if (_pluginConfirmId.Length > 0 || _pluginBusy || _cleanBusy || _driverChecking || _updatingIndex || _aboutChecking || _aboutDownloading) return false;
             if (!HoverSettled() || !ToggleSettled() || !PluginVisualsSettled()) return false;
             int w = (int)Math.Round(W);
             int hNeed = Math.Max(16, (int)Math.Ceiling(_contentHeight) + 2);
@@ -3763,9 +3906,13 @@ namespace PeripheralBattery
                     g.DrawString("多品牌外设电量与控制 · 插件市场 · 任务栏透明引擎 · 任务栏歌词与灵动岛", _fBody, tb, new RectangleF(hx, hero.Y + 55f, hw, 22f), tf);
             }
 
+            // 自动更新开关
+            DrawToggleRow(g, _toggleRow9, _switch9, 9, "自动更新（后台检查并下载安装包，重启或下次启动时自动安装）");
+
             // 操作按钮
-            string updateText = _aboutChecking ? "检查中…" : "检查软件更新";
-            GlassUi.DrawGlassButton(g, _btnAboutUpdate, updateText, _fButton, _hoverKey == "aboutupdate", _pressedKey == "aboutupdate", true, false, !_aboutChecking, _aboutChecking ? 0f : HoverT("aboutupdate"));
+            bool aboutBusy = _aboutChecking || _aboutDownloading;
+            string updateText = _aboutChecking ? "检查中…" : (_aboutDownloading ? "下载更新中…" : "检查软件更新");
+            GlassUi.DrawGlassButton(g, _btnAboutUpdate, updateText, _fButton, _hoverKey == "aboutupdate", _pressedKey == "aboutupdate", true, false, !aboutBusy, aboutBusy ? 0f : HoverT("aboutupdate"));
             GlassUi.DrawGlassButton(g, _btnAboutFeedback, "问题反馈", _fButton, _hoverKey == "aboutfeedback", _pressedKey == "aboutfeedback", false, false, true, HoverT("aboutfeedback"));
             GlassUi.DrawGlassButton(g, _btnAboutSite, "访问官网", _fButton, _hoverKey == "aboutsite", _pressedKey == "aboutsite", false, false, true, HoverT("aboutsite"));
             GlassUi.DrawGlassButton(g, _btnAboutGithub, "GitHub", _fButton, _hoverKey == "aboutgithub", _pressedKey == "aboutgithub", false, false, true, HoverT("aboutgithub"));
@@ -3776,15 +3923,28 @@ namespace PeripheralBattery
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 sf.LineAlignment = StringAlignment.Center;
-                using (SolidBrush sb = new SolidBrush(_aboutChecking ? AccentDeep : Color.FromArgb(255, 51, 65, 85)))
-                    g.DrawString(_aboutStatus, _fHint, sb, new RectangleF(card.X + 24f, card.Y + 188f, card.Width - 48f, 18f), sf);
+                using (SolidBrush sb = new SolidBrush(aboutBusy ? AccentDeep : Color.FromArgb(255, 51, 65, 85)))
+                    g.DrawString(_aboutStatus, _fHint, sb, new RectangleF(card.X + 24f, card.Y + 222f, card.Width - 48f, 18f), sf);
+            }
+            {
+                AppConfig cfg = _state.Config;
+                string stats = AppUpdateService.FormatDownloadStats(cfg.AppUpdateTotalDownloads, cfg.AppUpdateLatestDownloads, cfg.AppUpdateStatsVersion,
+                    cfg.AppUpdateStatsVersion.Length > 0 || cfg.AppUpdateTotalDownloads > 0 || cfg.AppUpdateLatestDownloads > 0);
+                using (StringFormat sf2 = new StringFormat())
+                {
+                    sf2.Trimming = StringTrimming.EllipsisCharacter;
+                    sf2.FormatFlags = StringFormatFlags.NoWrap;
+                    sf2.LineAlignment = StringAlignment.Center;
+                    using (SolidBrush stb = new SolidBrush(Color.FromArgb(255, 86, 104, 126)))
+                        g.DrawString(stats, _fHint, stb, new RectangleF(card.X + 24f, card.Y + 242f, card.Width - 48f, 18f), sf2);
+                }
             }
 
             using (Pen p = new Pen(Color.FromArgb(105, 255, 255, 255), 1f))
-                g.DrawLine(p, card.X + 22f, card.Y + 216f, card.Right - 22f, card.Y + 216f);
+                g.DrawLine(p, card.X + 22f, card.Y + 272f, card.Right - 22f, card.Y + 272f);
 
             // 感谢捐赠
-            RectangleF chip = new RectangleF(card.X + 22f, card.Y + 226f, 88f, 26f);
+            RectangleF chip = new RectangleF(card.X + 22f, card.Y + 282f, 88f, 26f);
             using (GraphicsPath cp = GlassUi.Round(chip, 13f))
             {
                 using (SolidBrush cb = new SolidBrush(Color.FromArgb(34, GlassUi.Current.Primary)))
@@ -3802,21 +3962,21 @@ namespace PeripheralBattery
             float leftW = qrX - (card.X + 22f) - 18f;
 
             GlassUi.DrawWrappedNote(g, AboutThanksText, _fBody, SoftInk,
-                new RectangleF(card.X + 22f, card.Y + 260f, leftW, 62f));
+                new RectangleF(card.X + 22f, card.Y + 316f, leftW, 62f));
             GlassUi.DrawWrappedNote(g, AboutFeedbackText, _fSmall, Muted,
-                new RectangleF(card.X + 22f, card.Y + 326f, leftW, 52f));
+                new RectangleF(card.X + 22f, card.Y + 382f, leftW, 52f));
 
-            float qrY = card.Y + 256f;
+            float qrY = card.Y + 312f;
             DrawDonateTile(g, new RectangleF(qrX, qrY, qrTile, qrTile), _aboutQrWechat, "微信赞赏 · 感谢支持");
             DrawDonateTile(g, new RectangleF(qrX + qrTile + qrGap, qrY, qrTile, qrTile), _aboutQrAlipay, "支付宝 · 感谢支持");
 
             using (Pen p = new Pen(Color.FromArgb(105, 255, 255, 255), 1f))
-                g.DrawLine(p, card.X + 22f, card.Y + 396f, card.Right - 22f, card.Y + 396f);
+                g.DrawLine(p, card.X + 22f, card.Y + 452f, card.Right - 22f, card.Y + 452f);
 
             GlassUi.DrawWrappedNote(g, AboutDisclaimerText, _fHint, Muted,
-                new RectangleF(card.X + 22f, card.Y + 408f, card.Width - 44f, 40f));
+                new RectangleF(card.X + 22f, card.Y + 464f, card.Width - 44f, 40f));
             using (SolidBrush cb = new SolidBrush(AccentDeep))
-                g.DrawString("© 2026 掌外 ZhangwaiHub · 个人开发者作品 · 感谢每一位用户的支持与反馈", _fHint, cb, new PointF(card.X + 22f, card.Y + 454f));
+                g.DrawString("© 2026 掌外 ZhangwaiHub · 个人开发者作品 · 感谢每一位用户的支持与反馈", _fHint, cb, new PointF(card.X + 22f, card.Y + 510f));
         }
 
         private void DrawDonateTile(Graphics g, RectangleF tile, Image qr, string caption)

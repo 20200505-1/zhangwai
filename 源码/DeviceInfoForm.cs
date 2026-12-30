@@ -398,8 +398,8 @@ namespace PeripheralBattery
             // 没有具体参数时自动检索一次，用户也可以点按钮手动重试
             if ((_profile == null || !_profile.HasFacts()) && !_searching)
                 StartSearch(false);
-            // v18.68：任何设备打开资料页时若还没有驱动信息，后台静默匹配一次（不阻塞界面、不弹窗）
-            if ((_profile == null || string.IsNullOrEmpty(_profile.DriverName)) && !_driverLooking)
+            // v18.68：任何设备打开资料页时若驱动为空、占位或仅 Windows 通用回退，后台静默自动查找一次（不阻塞界面、不弹窗）
+            if (DeviceProfileStore.NeedsDriverLookup(_profile) && !_driverLooking)
                 StartDriverLookup(false);
         }
 
@@ -697,6 +697,7 @@ namespace PeripheralBattery
             string name = _deviceName;
             DeviceKind kind = _deviceKind;
             string lookupVidPid = _device != null && !string.IsNullOrEmpty(_device.VidPid) ? _device.VidPid : "";
+            string lookupBrand = _profile != null && !string.IsNullOrEmpty(_profile.Brand) ? _profile.Brand : "";
             DeviceProfileStore.Shared.EnsureDriverLookupAsync(name, kind, lookupVidPid, manual, delegate(DeviceProfile p)
             {
                 try
@@ -708,7 +709,10 @@ namespace PeripheralBattery
                         _driverLooking = false;
                         if (p != null)
                         {
-                            _profile = p;
+                            if (_device != null && _device.Key != null && _device.Key.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
+                                _profile = ExternalDeviceCatalog.MergeExternalFacts(_profile, p);
+                            else
+                                _profile = p;
                             RelayoutForDescription(true);
                             if (manual || p.HasFacts())
                             {
@@ -726,7 +730,7 @@ namespace PeripheralBattery
                     }));
                 }
                 catch { }
-            }, delegate(string line) { });
+            }, delegate(string line) { }, lookupBrand);
         }
 
         private void OpenDriverPage()
@@ -1060,14 +1064,19 @@ namespace PeripheralBattery
                 g.DrawString("适配与驱动", _fSmallB, tb, new PointF(card.X + 18f, card.Y + 9f));
 
             string drvName = _profile != null && !string.IsNullOrEmpty(_profile.DriverName) ? _profile.DriverName : "";
-            string drvStatus = _profile != null && !string.IsNullOrEmpty(_profile.DriverStatus) ? _profile.DriverStatus : "尚未匹配驱动，可点击右侧联网查找";
-            string stateTag = _profile != null && !string.IsNullOrEmpty(_profile.DriverName) ? "已匹配" : "待查找";
+            string drvStatus = _profile != null && !string.IsNullOrEmpty(_profile.DriverStatus) ? _profile.DriverStatus : "尚未匹配驱动，正在自动联网查找…";
+            bool driverPending = _profile == null || string.IsNullOrEmpty(_profile.DriverName) || DeviceProfileStore.NeedsDriverLookup(_profile);
+            string stateTag = _driverLooking ? "查找中" : (driverPending ? "待查找" : (drvName.IndexOf("联网搜索", StringComparison.Ordinal) >= 0 ? "已查找" : "已匹配"));
+            Color tagBg, tagFg;
+            if (stateTag == "已匹配") { tagBg = Color.FromArgb(220, 209, 250, 229); tagFg = Color.FromArgb(255, 5, 122, 85); }
+            else if (stateTag == "已查找" || stateTag == "查找中") { tagBg = Color.FromArgb(220, 219, 234, 254); tagFg = Color.FromArgb(255, 29, 78, 216); }
+            else { tagBg = Color.FromArgb(210, 254, 243, 199); tagFg = Color.FromArgb(255, 146, 64, 14); }
             float tagW = 56f;
             RectangleF tag = new RectangleF(card.Right - 18f - tagW, card.Y + 8f, tagW, 18f);
             using (GraphicsPath tp = GlassUi.Round(tag, 9f))
-            using (SolidBrush tbg = new SolidBrush(stateTag == "已匹配" ? Color.FromArgb(220, 209, 250, 229) : Color.FromArgb(210, 254, 243, 199)))
+            using (SolidBrush tbg = new SolidBrush(tagBg))
                 g.FillPath(tbg, tp);
-            DrawText(g, stateTag, _fSmall, stateTag == "已匹配" ? Color.FromArgb(255, 5, 122, 85) : Color.FromArgb(255, 146, 64, 14),
+            DrawText(g, stateTag, _fSmall, tagFg,
                 tag.X, tag.Y, tag.Width, tag.Height, StringAlignment.Center, StringAlignment.Center, true);
 
             // v18.68：驱动名与适配说明不再和右侧按钮抢同一行——文字占满卡片内宽，按钮独立放在底行

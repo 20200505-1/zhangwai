@@ -436,6 +436,7 @@ namespace PeripheralBattery
                 // 1) 本机缓存中已有一份 LxMine 同源歌词
                 if (cached != null && cached.Origin == "lxmine")
                 {
+                    RefreshLineEndTimes(cached);
                     EnsureLxCachedCover(cacheBase, coverUrl, cached.CoverUrl, false);
                     st.Doc = cached;
                     st.Status = "ready";
@@ -462,6 +463,7 @@ namespace PeripheralBattery
                 // 3) LxMine 接口暂不可用：先用此前在线兜底缓存，否则走原有在线歌词库
                 if (cached != null)
                 {
+                    RefreshLineEndTimes(cached);
                     st.Doc = cached;
                     st.Status = "ready";
                     st.CoverPath = File.Exists(cacheBase + ".cover") ? cacheBase + ".cover" : "";
@@ -516,7 +518,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + pathAndQuery);
                 req.Method = "GET";
-                req.UserAgent = "ZhangwaiHub/1.0.5";
+                req.UserAgent = "ZhangwaiHub/1.0.6";
                 req.Accept = "*/*";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -842,32 +844,100 @@ namespace PeripheralBattery
         /// 支持 [mm:ss.xx] 标准 LRC、[start,dur](...) YRC、&lt;rel,dur&gt; KRC、文本(start,dur) QRC；
         /// [offset] 按 LxMine 语义相加；原样保留繁简与片头制作信息；翻译/罗马音按 100ms 精确匹配，否则 650ms 内最近时间合并。
         /// </summary>
+        /// <summary>
+        /// 标准 LRC 没有逐字时间轴时，按「本句到下一句的时间间隔」模拟逐字进度，避免固定 len*380ms 让高亮明显跑在演唱前面。
+        /// 超长间奏（下一句间隔远大于本句可演唱长度）时在上限内完成高亮，避免整段间奏都在缓慢填充。
+        /// </summary>
+        public static long SimulatedLineEndMs(long startMs, long nextTimeMs, int charCount)
+        {
+            if (charCount < 1) charCount = 4;
+            long est = (long)charCount * 750L + 500L;
+            if (est < 1500L) est = 1500L;
+            if (est > 12000L) est = 12000L;
+            if (nextTimeMs > startMs)
+            {
+                long interval = nextTimeMs - startMs;
+                long span = Math.Min((long)Math.Round(interval * 0.94), est);
+                if (span < 300L) span = Math.Min(300L, interval);
+                if (span < 100L) span = 100L;
+                return startMs + span;
+            }
+            return startMs + est;
+        }
+
+        /// <summary>
+        /// 本句逐字进度：有逐字时间轴（QRC/YRC/KRC/行内时间标签）时按字词实际起止时间换算成文本填充比例；
+        /// 没有逐字时间轴时按本句模拟起止时间线性推进。
+        /// </summary>
+        public static float LineProgress(LyricLine cur, long positionMs)
+        {
+            if (cur == null) return 0f;
+            if (cur.Words != null && cur.Words.Count > 0)
+            {
+                string lineText = cur.Text ?? "";
+                int total = lineText.Length;
+                int sum = 0;
+                for (int i = 0; i < cur.Words.Count; i++)
+                {
+                    LyricWord w = cur.Words[i];
+                    if (w != null && !string.IsNullOrEmpty(w.Text)) sum += w.Text.Length;
+                }
+                if (total > 0 && sum == total)
+                {
+                    int consumed = 0;
+                    for (int i = 0; i < cur.Words.Count; i++)
+                    {
+                        LyricWord w = cur.Words[i];
+                        if (w == null || string.IsNullOrEmpty(w.Text)) continue;
+                        int wl = w.Text.Length;
+                        int startChar = consumed;
+                        consumed += wl;
+                        if (positionMs >= w.EndMs)
+                            continue;
+                        if (positionMs <= w.StartMs)
+                            return Math.Max(0f, Math.Min(1f, startChar / (float)total));
+                        long wSpan = Math.Max(1L, w.EndMs - w.StartMs);
+                        float wf = (float)(positionMs - w.StartMs) / wSpan;
+                        if (wf < 0f) wf = 0f;
+                        if (wf > 1f) wf = 1f;
+                        return Math.Max(0f, Math.Min(1f, (startChar + wl * wf) / (float)total));
+                    }
+                    return positionMs >= cur.TimeMs ? 1f : 0f;
+                }
+            }
+            long span = Math.Max(300L, cur.EndMs - cur.TimeMs);
+            float sp = (float)(positionMs - cur.TimeMs) / span;
+            if (sp < 0f) sp = 0f;
+            if (sp > 1f) sp = 1f;
+            return sp;
+        }
+
+        /// <summary>缓存歌词载入时按当前规则重算每句结束时间，兼容旧缓存里过短的 EndMs。</summary>
+        public static void RefreshLineEndTimes(LyricsDocument doc)
+        {
+            if (doc == null || doc.Lines == null || doc.Lines.Count == 0) return;
+            for (int i = 0; i < doc.Lines.Count; i++)
+            {
+                LyricLine cur = doc.Lines[i];
+                if (cur == null) continue;
+                if (cur.Words != null && cur.Words.Count > 0)
+                {
+                    long wend = cur.Words[cur.Words.Count - 1].EndMs;
+                    if (wend > cur.TimeMs) { cur.EndMs = wend; continue; }
+                }
+                long nextTime = i + 1 < doc.Lines.Count ? doc.Lines[i + 1].TimeMs : cur.TimeMs + 8000;
+                int len = string.IsNullOrEmpty(cur.Text) ? 4 : cur.Text.Length;
+                cur.EndMs = SimulatedLineEndMs(cur.TimeMs, nextTime, len);
+            }
+        }
+
         private static LyricsDocument ParseLxLrc(string mainText, string transText, string romaText, string sourceLabel)
         {
             List<LyricLine> rows = ParseLxRows(mainText);
             if (rows.Count == 0) return null;
             if (!string.IsNullOrEmpty(transText) && transText.Trim().Length > 0) MergeLxAux(rows, transText, 650);
             else if (!string.IsNullOrEmpty(romaText) && romaText.Trim().Length > 0) MergeLxAux(rows, romaText, 650);
-            for (int i = 0; i < rows.Count; i++)
-            {
-                LyricLine cur = rows[i];
-                long end;
-                if (cur.Words != null && cur.Words.Count > 0)
-                {
-                    end = cur.Words[cur.Words.Count - 1].EndMs;
-                    if (end <= cur.TimeMs) end = cur.TimeMs + 1200;
-                }
-                else
-                {
-                    long nextTime = i + 1 < rows.Count ? rows[i + 1].TimeMs : cur.TimeMs + 8000;
-                    int len = string.IsNullOrEmpty(cur.Text) ? 4 : cur.Text.Length;
-                    long natural = Math.Max(1400, Math.Min(11000, len * 380L));
-                    end = cur.TimeMs + natural;
-                    if (nextTime > cur.TimeMs && nextTime < end) end = nextTime;
-                    if (end <= cur.TimeMs + 300) end = cur.TimeMs + 300;
-                }
-                cur.EndMs = end;
-            }
+            RefreshLineEndTimes(new LyricsDocument { Lines = rows });
             LyricsDocument doc = new LyricsDocument();
             doc.Source = sourceLabel ?? "lxmine";
             doc.Origin = "lxmine";
@@ -888,7 +958,18 @@ namespace PeripheralBattery
                 if (doc.Lines[0].TimeMs != 500 || doc.Lines[2].TimeMs != 20500) { detail = "offset t0=" + doc.Lines[0].TimeMs + " t2=" + doc.Lines[2].TimeMs; return false; }
                 if (doc.Lines[0].Text != "過火 - 張信哲" || doc.Lines[1].Text != "詞：陳佳明") { detail = "text=" + doc.Lines[0].Text; return false; }
                 if (doc.Lines[2].Aux != "Did I promise you too much") { detail = "aux=" + doc.Lines[2].Aux; return false; }
-                detail = "lines=4 offset+500 aux650 ok";
+                // 标准 LRC 逐字模拟按「到下一句的时间间隔」推进，不再被 len*380ms 提前截断
+                if (doc.Lines[2].EndMs != 24260) { detail = "lineEnd=" + doc.Lines[2].EndMs; return false; }
+                float midProg = LineProgress(doc.Lines[2], 22400);
+                if (midProg < 0.45f || midProg > 0.55f) { detail = "midProg=" + midProg.ToString("0.000"); return false; }
+                // 逐字时间轴（YRC/QRC/KRC）按字词实际时间换算填充比例
+                LyricsDocument wd = ParseLxLrc("[0,4000](0,500)你(500,1500)好(2000,2000)吗", "", "", "selftest");
+                if (wd == null || wd.Lines.Count != 1 || wd.Lines[0].Words == null || wd.Lines[0].Words.Count != 3 || wd.Lines[0].Text != "你好吗")
+                { detail = "wordDoc"; return false; }
+                float wp1 = LineProgress(wd.Lines[0], 250);
+                float wp2 = LineProgress(wd.Lines[0], 3000);
+                if (Math.Abs(wp1 - 0.1667f) > 0.02f || Math.Abs(wp2 - 0.8333f) > 0.02f) { detail = "wordProg=" + wp1.ToString("0.000") + "/" + wp2.ToString("0.000"); return false; }
+                detail = "lines=4 offset+500 aux650 end24260 wordProg ok";
                 return true;
             }
             catch (Exception ex) { detail = ex.Message; return false; }
@@ -921,6 +1002,8 @@ namespace PeripheralBattery
                     {
                         string js = File.ReadAllText(cacheBase + ".json", Encoding.UTF8);
                         LyricsDocument doc = _json.Deserialize<LyricsDocument>(js);
+                        // 旧缓存可能保存过偏短的 EndMs：载入时一律按当前模拟规则重算
+                        if (doc != null && doc.Lines != null) RefreshLineEndTimes(doc);
                         if (doc != null && doc.Lines != null && doc.Lines.Count > 0 && !IsStaleLyricsDoc(doc))
                         {
                             st.Doc = doc;
@@ -1566,7 +1649,7 @@ namespace PeripheralBattery
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ZhangwaiHub/1.0.5";
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ZhangwaiHub/1.0.6";
                 req.Accept = "*/*";
                 if (!string.IsNullOrEmpty(referer)) req.Referer = referer;
                 req.Timeout = timeoutMs;
@@ -1690,21 +1773,10 @@ namespace PeripheralBattery
                 }
             }
 
-            // 计算每行结束时间：供逐字模拟与进度高亮使用
-            for (int i = 0; i < clean.Count; i++)
-            {
-                LyricLine cur = clean[i];
-                long nextTime = i + 1 < clean.Count ? clean[i + 1].TimeMs : cur.TimeMs + 8000;
-                int len = string.IsNullOrEmpty(cur.Text) ? 4 : cur.Text.Length;
-                long natural = Math.Max(1400, Math.Min(11000, len * 380L));
-                long end = cur.TimeMs + natural;
-                if (nextTime > cur.TimeMs && nextTime < end) end = nextTime;
-                if (end <= cur.TimeMs + 300) end = cur.TimeMs + 300;
-                cur.EndMs = end;
-            }
-
+            // 计算每行结束时间：供逐字模拟与进度高亮使用（与 LxMine 同源歌词共用同一时间规则）
             LyricsDocument doc = new LyricsDocument();
             doc.Lines = clean;
+            RefreshLineEndTimes(doc);
             return doc;
         }
 

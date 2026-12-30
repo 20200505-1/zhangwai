@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -265,6 +266,73 @@ namespace PeripheralBattery
         public static string CfgPath { get { return Path.Combine(CfgDir, "taskbar_appearance.cfg"); } }
         public static string StatusPath { get { return Path.Combine(CfgDir, "taskbar_engine_status.txt"); } }
         public static string DllPath { get { return Path.Combine(Path.Combine(Path.Combine(AppPaths.ExeDir, "engine"), "taskbar"), "ZweiTaskbarTap.dll"); } }
+
+        private static readonly object _engineDllEnsureLock = new object();
+        private static string _engineDllEnsureErr = "";
+        private static int _engineDllLastTryTick;
+
+        /// <summary>
+        /// 任务栏引擎 DLL 同时以内嵌资源随主程序提供：当用户只拷贝了 exe、解压不完整或文件被杀毒软件隔离导致
+        /// engine\taskbar\ZweiTaskbarTap.dll 缺失时，自动从主程序还原，避免透明功能报“缺少任务栏引擎文件”。
+        /// </summary>
+        public static bool EnsureEngineDll(out string error)
+        {
+            error = "";
+            string path = DllPath;
+            lock (_engineDllEnsureLock)
+            {
+                try
+                {
+                    if (File.Exists(path) && new FileInfo(path).Length > 65536) return true;
+                    int now = Environment.TickCount;
+                    if (_engineDllEnsureErr.Length > 0 && unchecked(now - _engineDllLastTryTick) >= 0 && unchecked(now - _engineDllLastTryTick) < 5000)
+                    {
+                        error = _engineDllEnsureErr;
+                        return false;
+                    }
+                    _engineDllLastTryTick = now;
+                    using (Stream res = typeof(TaskbarEngine).Assembly.GetManifestResourceStream("PeripheralBattery.ZweiTaskbarTap.dll"))
+                    {
+                        if (res == null)
+                        {
+                            error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll）";
+                            _engineDllEnsureErr = error;
+                            return false;
+                        }
+                        string dir = Path.GetDirectoryName(path);
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        string tmp = path + ".restore";
+                        try
+                        {
+                            using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                            {
+                                byte[] buf = new byte[81920];
+                                int n;
+                                while ((n = res.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
+                            }
+                            if (File.Exists(path))
+                            {
+                                try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                                File.Delete(path);
+                            }
+                            File.Move(tmp, path);
+                        }
+                        finally
+                        {
+                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                        }
+                    }
+                    _engineDllEnsureErr = "";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll），自动恢复失败（可能被杀毒软件拦截）：" + ex.Message;
+                    _engineDllEnsureErr = error;
+                    return false;
+                }
+            }
+        }
 
         public static int SelfPid
         {
@@ -747,9 +815,13 @@ namespace PeripheralBattery
 
             if (!File.Exists(DllPath))
             {
-                error = "缺少任务栏引擎文件（engine\\taskbar\\ZweiTaskbarTap.dll）";
-                _lastError = error;
-                return false;
+                string ensureErr;
+                if (!EnsureEngineDll(out ensureErr))
+                {
+                    error = ensureErr;
+                    _lastError = error;
+                    return false;
+                }
             }
             try
             {

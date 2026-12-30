@@ -14,9 +14,20 @@ if (-not (Test-Path -LiteralPath $csc)) {
 if (-not (Test-Path -LiteralPath $csc)) { throw '找不到 .NET Framework 4.x 的 csc.exe' }
 
 $fw = Split-Path -Parent $csc
-$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll',
-    'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll') |
+$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll') |
     ForEach-Object { '/r:' + (Join-Path $fw $_) }
+# System.IO.Compression(.FileSystem) 在 GAC 中，不在 Framework 目录；供内置在线更新的 zip 校验/解压使用
+foreach ($zipRefName in @('System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll')) {
+    $zipRefPath = Join-Path $fw $zipRefName
+    if (-not (Test-Path -LiteralPath $zipRefPath)) {
+        $zipRefDir = Join-Path $env:WINDIR ('Microsoft.NET\assembly\GAC_MSIL\' + [IO.Path]::GetFileNameWithoutExtension($zipRefName))
+        $zipRefDll = Get-ChildItem -LiteralPath $zipRefDir -Recurse -Filter $zipRefName -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\v4\.0_4\.0\.0\.0_' } | Select-Object -First 1
+        if ($zipRefDll) { $zipRefPath = $zipRefDll.FullName }
+    }
+    if (-not (Test-Path -LiteralPath $zipRefPath)) { throw ('找不到程序集引用：' + $zipRefName) }
+    $refs += '/r:' + $zipRefPath
+}
 $files = Get-ChildItem -LiteralPath $src -Filter *.cs | ForEach-Object { $_.FullName }
 
 $cscArgs = @(
@@ -76,6 +87,24 @@ if (Test-Path -LiteralPath (Join-Path $src 'donate_wechat.png')) {
 if (Test-Path -LiteralPath (Join-Path $src 'donate_alipay.png')) {
     $cscArgs += ('/resource:' + (Join-Path $src 'donate_alipay.png') + ',PeripheralBattery.donate_alipay.png')
 }
+# 在线更新替换脚本：内嵌到主程序，用户更新/重启安装时释放到 data\update 执行
+$applyScriptAsset = Join-Path $src 'apply-update.ps1'
+if (-not (Test-Path -LiteralPath $applyScriptAsset)) {
+    throw '找不到在线更新脚本 源码\apply-update.ps1'
+}
+$cscArgs += ('/resource:' + $applyScriptAsset + ',PeripheralBattery.apply-update.ps1')
+Write-Host ('已内嵌更新脚本：' + $applyScriptAsset)
+# 任务栏透明引擎 DLL 内嵌到主程序：即使发布包解压不完整或 DLL 被杀毒软件隔离，也能在运行时自动还原。
+$taskbarDllAsset = Join-Path $src 'engine\ZweiTaskbarTap.dll'
+if (-not (Test-Path -LiteralPath $taskbarDllAsset)) {
+    $taskbarDllAsset = Join-Path $out 'engine\taskbar\ZweiTaskbarTap.dll'
+}
+if (Test-Path -LiteralPath $taskbarDllAsset) {
+    $cscArgs += ('/resource:' + $taskbarDllAsset + ',PeripheralBattery.ZweiTaskbarTap.dll')
+    Write-Host ('已内嵌任务栏引擎：' + $taskbarDllAsset)
+} else {
+    throw '找不到任务栏引擎 ZweiTaskbarTap.dll（源码\engine\ZweiTaskbarTap.dll 或 掌外\engine\taskbar\ZweiTaskbarTap.dll）'
+}
 $cscArgs += $refs
 $cscArgs += $files
 
@@ -88,6 +117,15 @@ $compatSeed = Join-Path $src 'compat-index-seed.txt'
 if (Test-Path -LiteralPath $compatSeed) {
     Copy-Item -LiteralPath $compatSeed -Destination (Join-Path $out 'compat-index-seed.txt') -Force
     Write-Host '已同步兼容型号索引（BatteryHub / HeadsetControl）：compat-index-seed.txt'
+}
+$outTaskbarDll = Join-Path $out 'engine\taskbar\ZweiTaskbarTap.dll'
+if (-not (Test-Path -LiteralPath $outTaskbarDll)) {
+    $assetDll = Join-Path $src 'engine\ZweiTaskbarTap.dll'
+    if (Test-Path -LiteralPath $assetDll) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outTaskbarDll) | Out-Null
+        Copy-Item -LiteralPath $assetDll -Destination $outTaskbarDll -Force
+        Write-Host '已补全运行目录任务栏引擎：engine\taskbar\ZweiTaskbarTap.dll'
+    }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $out 'CompatEngine\headsetcontrol.exe'))) {
     Write-Host '提示：未找到 CompatEngine\headsetcontrol.exe，HeadsetControl 耳机电量兼容不可用。'

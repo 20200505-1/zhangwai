@@ -5,17 +5,27 @@
 掌外把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义和缓存清理，集中在一个浅色液态玻璃风格的托盘工具里。无广告、无强制登录，配置与数据保存在本机程序目录的 `data` 文件夹。
 
 - 官网：<https://20200505-1.github.io/zhangwai/>
-- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.5/ZhangwaiHub-v1.0.5.zip>
+- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.6/ZhangwaiHub-v1.0.6.zip>
 - 问题反馈：<https://github.com/20200505-1/zhangwai/issues> ｜ <https://gitee.com/MrZhaoik/zhangwai/issues>
-- 当前版本：**v1.0.5**（2026-12-29）
+- 当前版本：**v1.0.6**（2026-12-30）
 
 ## 下载与升级
 
-1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.5.zip`。
+1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.6.zip`。
 2. 解压到任意目录，运行 `掌外.exe` 即可，无需安装。
-3. 升级时用新包覆盖程序文件；`data` 目录中的配置、设备资料、已安装插件与已接收文件保持不变。
+3. 升级可交给内置自动更新（默认开启，可在「设置 → 关于掌外」关闭）：后台检查并下载校验后，点击托盘提示立即重启安装，或下次启动自动应用；手动升级时用新包覆盖程序文件即可，`data` 目录中的配置、设备资料、已安装插件与已接收文件保持不变。
 
 Windows 10 / 11（x64），依赖系统自带的 .NET Framework 4.x。
+
+## v1.0.6 更新
+
+- **内置在线自动更新**：设置 → 关于掌外新增「自动更新」开关（默认开启，可关闭）；开启后启动约 9 秒后台检查、之后每 6 小时检查一次，优先从 Gitee 下载并失败自动回退 GitHub；下载后校验 zip 包含 `掌外/掌外.exe`、解压暂存 `data\update`，托盘气泡点击立即重启更新，忽略则下次启动自动安装。安装时替换程序文件并保留 `data` 配置、设备资料、插件与任务栏设置，失败自动回滚；新包就绪与安装完成后自动清理旧安装包、`.part`、旧暂存目录、备份与 pending 标记。
+- **下载次数统计**：设置 → 关于掌外显示 GitHub 安装包累计下载次数与最新版下载次数（Gitee API 不公开计数，界面如实标注）；手动检查更新弹窗同步显示统计。
+- **自动查找驱动与设备资料**：已识别设备（含离线已配对与资料页）在驱动为空、仅为联网占位或仅「Windows 通用驱动」时，后台按「厂商名 + 设备名 + VID:PID」自动联网查找专用驱动；通用名称设备（USB 键盘 / 鼠标等）按 VID:PID 隔离缓存；外接设备资料合并保留品牌与硬件事实；资料页显示「待查找 / 查找中 / 已查找 / 已匹配」。
+- **移除幽灵设备卡片**：不再在启动时预置前行者 X87、华为 CD26 SE 等卡片，只在真实检测到接收器或蓝牙连接后动态建档。
+- **任务栏透明引擎自恢复**：`ZweiTaskbarTap.dll` 内嵌主程序，文件缺失、过小或被安全软件隔离时自动还原到 `engine\taskbar\`，修复其他电脑提示缺少任务栏引擎文件无法透明的问题。
+- **歌词同步修正**：无逐字轴歌词按本句到下一句间隔模拟进度并限制长间奏，QRC / YRC / KRC 与行内时间标签按字词实际起止推进；自动重算旧缓存结束时间，任务栏卡、悬浮歌词与迷你播放器保持一致。
+- **iQOO / vivo 耳机适配**：新增 iQOO 品牌与 iQOO TWS 1e 资料，Windows 蓝牙免驱已适配电量（手机端使用 iQOO 耳机 App 调设置）；设备名称识别包含 `tws`。
 
 ## v1.0.5 更新
 
@@ -47,7 +57,8 @@ v1.0.0 首个公开版本记录见 [CHANGELOG.md](CHANGELOG.md) 与随包 `使�
   - 西伯利亚 XIBERIA 品牌插件：覆盖 36F9、10D6:4801 等 USB / 2.4G 型号，按型号匹配标准版免驱 / X HUB / 旧版 7.1 驱动，统一控制播放音量与麦克风。
 - **自研任务栏透明引擎**：内嵌透明引擎，多场景（桌面 / 有窗口 / 最大化等）、多种外观与透明度、颜色与系统托盘文字明暗自动适配。
 - **任务栏歌词与灵动岛**：内嵌任务栏 / 沉浸任务栏 / Dock 栏 / 悬浮歌词四种模式；悬浮样式含透明歌词条、胶囊、灵动岛面板；播放控制、封面、逐字填充、超长歌词单向滚动；点击内嵌媒体卡弹出深色液态玻璃迷你播放器，支持三行歌词、进度条、可调透明度与本地收藏夹；识别 QQ 音乐、酷狗音乐、酷我音乐、网易云音乐等系统媒体会话，兼容 LxMine 同源歌词与封面。
-- **驱动与兼容目录**：按具体 VID:PID 统一匹配网页驱动、品牌官方入口与 BatteryHub / HeadsetControl 同类软件兼容参考；不自动安装第三方程序。
+- **驱动与兼容目录**：按具体 VID:PID 统一匹配网页驱动、品牌官方入口与 BatteryHub / HeadsetControl 同类软件兼容参考；已识别设备缺少专用驱动时后台按「厂商名 + 设备名 + VID:PID」自动联网查找；不自动安装第三方程序。
+- **内置在线更新与下载统计**：默认开启后台检查与自动更新，可随时在「设置 → 关于掌外」关闭；Gitee 优先、GitHub 回退，更新保留 `data` 并自动删除旧安装包；关于卡片显示 GitHub 下载统计（Gitee 不公开计数）。
 - **外观与优化清理**：主题色、液态玻璃界面、自定义背景图、设置页流畅过渡动画；一键清理歌词封面缓存、运行日志、临时残留与过期系统临时文件。
 - **问题反馈与诊断日志**：设置页「问题反馈」可填写描述并附带自动脱敏的运行日志、崩溃记录、当前媒体会话与系统环境；一键复制脱敏反馈并预填 GitHub Issue，支持保存完整日志 zip 包。
 
@@ -66,8 +77,10 @@ docs/                  官网静态页面（GitHub Pages）
 源码/                  掌外 C# 主程序、构建脚本与各插件 / 引擎源码
   build.ps1            编译 掌外.exe（Windows 自带 csc.exe）
   build-plugins.ps1    构建按需插件包
-  AppUpdateService.cs  软件版本检查（GitHub / Gitee Release）
-  SettingsForm.cs      设置页（含「关于掌外」卡片）
+  AppUpdateService.cs  软件版本检查、双源下载与 GitHub 下载统计
+  AppUpdater.cs        下载校验、暂存、启动应用与旧包清理
+  apply-update.ps1     内嵌更新安装脚本（备份 / 替换 / 回滚 / 重启）
+  SettingsForm.cs      设置页（含「关于掌外」卡片与自动更新开关）
   AirPodsEngine/       AirPods 直连引擎源码（Rust）
   Plugins/             JBL、小度、西伯利亚等插件源码
   XiberiaDevices.cs    西伯利亚 XIBERIA 型号与官方驱动策略
@@ -102,7 +115,7 @@ CHANGELOG.md           版本更新日志
 ## 隐私与数据
 
 - 配置、缓存、日志与设备资料保存在程序目录的 `data` 文件夹，不上传云端。
-- 软件不收集个人账号信息；检查更新仅读取公开 Release 元数据。
+- 软件不收集个人账号信息；检查更新与自动更新仅访问 GitHub / Gitee 公开 Release 元数据、下载计数与安装包下载地址，配置中仅缓存下载统计数字。
 - Apple 控制仅在用户确认后按需安装并临时接管蓝牙，停止或退出时自动还原原厂驱动。
 
 ## 免责声明

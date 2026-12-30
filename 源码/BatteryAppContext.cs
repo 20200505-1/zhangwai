@@ -35,6 +35,9 @@ namespace PeripheralBattery
         // v18.68.2：小度插件未安装时的一次性托盘提示
         private bool _openPluginHintOnBalloon;
         private Timer _pluginHintTimer;
+        // 内置在线更新：后台自动检查定时器与「更新已就绪」托盘气泡标记
+        private Timer _appUpdateTimer;
+        private bool _updateReadyBalloon;
 
         public BatteryAppContext(string[] args)
         {
@@ -164,7 +167,12 @@ namespace PeripheralBattery
             };
             _tray.BalloonTipClicked += delegate
             {
-                if (_openPluginHintOnBalloon)
+                if (_updateReadyBalloon)
+                {
+                    _updateReadyBalloon = false;
+                    BeginApplyUpdateAndExit();
+                }
+                else if (_openPluginHintOnBalloon)
                 {
                     _openPluginHintOnBalloon = false;
                     try { OpenSettings(true); } catch { }
@@ -206,6 +214,7 @@ namespace PeripheralBattery
 
             if (!_demoMode)
             {
+                try { AppUpdater.CleanupStaleOnStartup(); } catch { }
                 _state.Start();
                 EnsurePluginsForState();
                 _state.Log("online model index loaded: " + OnlineDriverIndex.Shared.EntryCount + " models / " + OnlineDriverIndex.Shared.IdCount + " vid:pid (" + OnlineDriverIndex.Shared.LoadedFrom + ")");
@@ -272,6 +281,35 @@ namespace PeripheralBattery
                     catch { }
                 };
                 _cleanTimer.Start();
+            }
+
+            // 内置在线更新：启动后后台检查一次，之后每 6 小时检查；是否下载/安装由配置 AutoUpdate 控制
+            if (!_demoMode)
+            {
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        System.Threading.Thread.Sleep(9000);
+                        if (!_exiting) RunAutoAppUpdateCheck();
+                    }
+                    catch { }
+                });
+                _appUpdateTimer = new Timer();
+                _appUpdateTimer.Interval = 6 * 60 * 60 * 1000;
+                _appUpdateTimer.Tick += delegate
+                {
+                    try
+                    {
+                        if (_exiting) return;
+                        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            try { if (!_exiting) RunAutoAppUpdateCheck(); } catch { }
+                        });
+                    }
+                    catch { }
+                };
+                _appUpdateTimer.Start();
             }
 
             // v18.31：不再在后台预载 AirPods 直连引擎，也不自动接管蓝牙适配器。
@@ -1038,6 +1076,7 @@ namespace PeripheralBattery
                     catch { }
                 };
                 f.ExitRequested = delegate { ExitApp(); };
+                f.ApplyUpdateRequested = delegate { BeginApplyUpdateAndExit(); };
                 Rectangle anchor = _main.GetSettingsAnchorScreenRect();
                 _pages.Present(f, anchor, delegate(Form closed)
                 {
@@ -1284,6 +1323,132 @@ namespace PeripheralBattery
             p.Show();
         }
 
+        // ───────────────────────── 内置在线更新（自动检查 / 后台下载 / 重启安装） ─────────────────────────
+
+        private void RunAutoAppUpdateCheck()
+        {
+            try
+            {
+                if (_exiting || _state == null || _state.Config == null) return;
+                if (!AppUpdater.ReadAutoUpdateSetting()) return;
+                if (AppUpdater.IsBusy) return;
+                string last = _state.Config.LastAppUpdateCheckUtc ?? "";
+                DateTime lastDt;
+                if (DateTime.TryParse(last, null, System.Globalization.DateTimeStyles.RoundtripKind, out lastDt))
+                {
+                    double hours = (DateTime.UtcNow - lastDt.ToUniversalTime()).TotalHours;
+                    if (hours >= 0 && hours < 6) return;
+                }
+                _state.Log("app auto update check: begin");
+                AppUpdateService.CheckAsync(delegate(AppUpdateResult res)
+                {
+                    try
+                    {
+                        if (_exiting || res == null) return;
+                        _state.Log("app auto update check: " + (res.Message ?? ""));
+                        if (!res.Ok) return;
+                        try
+                        {
+                            if (_main.IsHandleCreated && !_main.IsDisposed)
+                            {
+                                _main.BeginInvoke(new Action(delegate
+                                {
+                                    try
+                                    {
+                                        if (_exiting) return;
+                                        AppConfig cfg = _state.Config;
+                                        cfg.LastAppUpdateCheckUtc = DateTime.UtcNow.ToString("o");
+                                        if (res.HasDownloadStats)
+                                        {
+                                            cfg.AppUpdateTotalDownloads = res.TotalDownloads;
+                                            cfg.AppUpdateLatestDownloads = res.LatestDownloads;
+                                            cfg.AppUpdateStatsVersion = res.LatestVersion ?? "";
+                                        }
+                                        _state.SaveConfig();
+                                        try { if (_pages != null) _pages.InvalidateAll(); } catch { }
+                                    }
+                                    catch { }
+                                }));
+                            }
+                        }
+                        catch { }
+                        if (!res.HasUpdate) return;
+                        if (!AppUpdater.ReadAutoUpdateSetting()) return;
+                        if (AppUpdater.HasPendingForVersion(res.LatestVersion))
+                        {
+                            try
+                            {
+                                if (!string.Equals(_state.Config.LastAppUpdateNotified, res.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (_main.IsHandleCreated && !_main.IsDisposed)
+                                    {
+                                        _main.BeginInvoke(new Action(delegate
+                                        {
+                                            try
+                                            {
+                                                if (_exiting) return;
+                                                _state.Config.LastAppUpdateNotified = res.LatestVersion;
+                                                _state.SaveConfig();
+                                                _updateReadyBalloon = true;
+                                                _tray.ShowBalloonTip(9000, "掌外更新已就绪", "新版本 " + res.LatestVersion + " 已下载校验完成，点击此提示立即重启并更新。", ToolTipIcon.Info);
+                                            }
+                                            catch { }
+                                        }));
+                                    }
+                                }
+                            }
+                            catch { }
+                            return;
+                        }
+                        _state.Log("app auto update: downloading " + res.LatestVersion + " (" + res.Source + ")");
+                        AppUpdater.DownloadAndStageAsync(res, delegate(string line) { try { _state.Log("app auto update: " + line); } catch { } }, delegate(bool ok, string msg)
+                        {
+                            try
+                            {
+                                if (_exiting) return;
+                                _state.Log("app auto update: " + (ok ? "ready " : "failed ") + msg);
+                                if (!ok) return;
+                                if (!AppUpdater.ReadAutoUpdateSetting()) return;
+                                if (string.Equals(_state.Config.LastAppUpdateNotified, res.LatestVersion, StringComparison.OrdinalIgnoreCase)) return;
+                                if (_main.IsHandleCreated && !_main.IsDisposed)
+                                {
+                                    _main.BeginInvoke(new Action(delegate
+                                    {
+                                        try
+                                        {
+                                            if (_exiting) return;
+                                            _state.Config.LastAppUpdateNotified = res.LatestVersion;
+                                            _state.SaveConfig();
+                                            try { if (_pages != null) _pages.InvalidateAll(); } catch { }
+                                            _updateReadyBalloon = true;
+                                            _tray.ShowBalloonTip(9000, "掌外更新已就绪", "新版本 " + res.LatestVersion + " 已下载校验完成，点击此提示立即重启并更新。", ToolTipIcon.Info);
+                                        }
+                                        catch { }
+                                    }));
+                                }
+                            }
+                            catch { }
+                        });
+                    }
+                    catch (Exception ex) { try { _state.Log("app auto update check error: " + ex.Message); } catch { } }
+                });
+            }
+            catch { }
+        }
+
+        private void BeginApplyUpdateAndExit()
+        {
+            if (_exiting) return;
+            string err;
+            if (!AppUpdater.TryLaunchApply(System.Diagnostics.Process.GetCurrentProcess().Id, out err))
+            {
+                try { MessageBox.Show("无法启动更新程序：" + err, "掌外更新", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
+                return;
+            }
+            try { _state.Log("app update: updater launched, exiting for restart"); } catch { }
+            ExitApp();
+        }
+
         private void ExitApp()
         {
             _exiting = true;
@@ -1293,6 +1458,7 @@ namespace PeripheralBattery
             try { TaskbarEngine.Shutdown(); } catch { }
             try { if (_memTimer != null) { _memTimer.Stop(); _memTimer.Dispose(); } } catch { }
             try { if (_cleanTimer != null) { _cleanTimer.Stop(); _cleanTimer.Dispose(); } } catch { }
+            try { if (_appUpdateTimer != null) { _appUpdateTimer.Stop(); _appUpdateTimer.Dispose(); } } catch { }
             try { if (_btMonitor != null) { _btMonitor.Dispose(); _btMonitor = null; } } catch { }
             try { PluginManager.Shared.Shutdown(); } catch { }
             try { _state.Stop(); } catch { }

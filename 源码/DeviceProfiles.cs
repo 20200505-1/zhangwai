@@ -472,11 +472,66 @@ namespace PeripheralBattery
             EnsureDriverLookupAsync(name, kind, "", force, done, log);
         }
 
+        /// <summary>当前设备资料中的驱动是否仍为空、占位或仅 Windows 通用回退，需要继续自动查找专用驱动。</summary>
+        public static bool NeedsDriverLookup(DeviceProfile p)
+        {
+            if (p == null) return true;
+            string dn = (p.DriverName ?? "").Trim();
+            string ds = (p.DriverStatus ?? "").Trim();
+            if (dn.Length == 0) return true;
+            if (dn.IndexOf("联网查找", StringComparison.Ordinal) >= 0) return true;
+            if (dn.IndexOf("Windows 通用驱动", StringComparison.Ordinal) >= 0) return true;
+            if (dn.IndexOf("未匹配", StringComparison.Ordinal) >= 0) return true;
+            if (ds.IndexOf("待联网匹配", StringComparison.Ordinal) >= 0) return true;
+            if (ds.IndexOf("可联网检索", StringComparison.Ordinal) >= 0) return true;
+            if (ds.IndexOf("未在驱动索引中匹配", StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
+        private static string CleanBrandHint(string brand)
+        {
+            string b = (brand ?? "").Trim();
+            if (b.Length == 0 || b.Length > 40) return "";
+            string low = b.ToLowerInvariant();
+            if (low.Contains("microsoft") || low.Contains("standard") || low.Contains("generic") || low.Contains("即插即用")
+                || low.Contains("通用") || low.Contains("标准") || low.Contains("hid-compliant") || low.StartsWith("hid ")
+                || low == "usb" || low == "hid" || low == "usbif")
+                return "";
+            return b;
+        }
+
+        private static string BuildLookupName(string name, string brandHint)
+        {
+            string n = (name ?? "").Trim();
+            string b = CleanBrandHint(brandHint);
+            if (b.Length == 0) return n;
+            if (n.IndexOf(b, StringComparison.OrdinalIgnoreCase) >= 0) return n;
+            return (b + " " + n).Trim();
+        }
+
+        private static bool IsGenericDeviceName(string name)
+        {
+            string n = (name ?? "").Trim();
+            if (n.Length == 0) return false;
+            if (n.StartsWith("USB ", StringComparison.OrdinalIgnoreCase) || n.StartsWith("HID ", StringComparison.OrdinalIgnoreCase)
+                || n.StartsWith("蓝牙 ", StringComparison.OrdinalIgnoreCase) || n.StartsWith("2.4G ", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return n == "USB 外设设备" || n == "USB 复合设备" || n == "通用外设" || n == "未知设备";
+        }
+
+        private static string BuildDriverQuery(string name, string vidPid, string brandHint)
+        {
+            string lookup = BuildLookupName(name, brandHint);
+            if (!string.IsNullOrEmpty(vidPid) && lookup.IndexOf(vidPid, StringComparison.OrdinalIgnoreCase) < 0)
+                lookup += " " + vidPid;
+            return lookup + " 官方驱动 客户端 下载";
+        }
+
         /// <summary>
         /// 联网查找官方驱动 / 客户端：先合并内置品牌官方入口与同类软件兼容目录（BatteryHub / HeadsetControl），
         /// 本地命中时直接返回准确入口；未命中再请求 360 / 必应搜索。回调在线程池线程执行。
         /// </summary>
-        public void EnsureDriverLookupAsync(string name, DeviceKind kind, string vidPid, bool force, Action<DeviceProfile> done, Action<string> log)
+        public void EnsureDriverLookupAsync(string name, DeviceKind kind, string vidPid, bool force, Action<DeviceProfile> done, Action<string> log, string brandHint = null)
         {
             if (string.IsNullOrEmpty(name)) { if (done != null) done(null); return; }
             DeviceProfile xib;
@@ -484,10 +539,13 @@ namespace PeripheralBattery
             EnsureLoaded();
             string key = CompactKey(name);
             if (key.Length == 0) { if (done != null) done(null); return; }
-            DeviceProfile profile = GetOrCreateBasic(name, kind);
+            string lookupName = BuildLookupName(name, brandHint);
+            // 通用名称（USB 键盘 / USB 鼠标 等）可能对应多个品牌的不同 VID:PID，不能共用同一份缓存资料，否则会把上一台设备的驱动误套到下一台。
+            bool isolatedGeneric = !string.IsNullOrEmpty(vidPid) && IsGenericDeviceName(name);
+            DeviceProfile profile = isolatedGeneric ? CreateBasicInternal(name, kind) : GetOrCreateBasic(name, kind);
             bool localChanged = false;
-            try { localChanged = CompatSupportCatalog.Shared.EnrichProfile(profile, vidPid, name, kind); } catch { }
-            if (localChanged && profile != null)
+            try { localChanged = CompatSupportCatalog.Shared.EnrichProfile(profile, vidPid, lookupName, kind); } catch { }
+            if (localChanged && profile != null && !isolatedGeneric)
             {
                 string stamp = DateTime.UtcNow.ToString("o");
                 profile.DriverCheckedUtc = stamp;
@@ -497,34 +555,37 @@ namespace PeripheralBattery
                 Save();
             }
             bool hasLocalEntry = false;
-            try { hasLocalEntry = CompatSupportCatalog.Shared.HasAnyLocalEntry(vidPid, name, kind); } catch { }
-            if (!force && profile != null && IsRecent(profile.DriverCheckedUtc))
+            try { hasLocalEntry = CompatSupportCatalog.Shared.HasAnyLocalEntry(vidPid, lookupName, kind); } catch { }
+            // 带硬件 ID / 型号的独立设备每次连接都要重新按自身 VID:PID 查找，避免同名「USB 键盘」互相复用缓存。
+            if (!force && string.IsNullOrEmpty(vidPid) && profile != null && IsRecent(profile.DriverCheckedUtc))
             {
                 if (done != null) { try { done(profile); } catch { } }
                 return;
             }
-            if (hasLocalEntry)
+            if (hasLocalEntry && !NeedsDriverLookup(profile))
             {
-                if (log != null) { try { log("driver lookup: " + name.Trim() + " -> 本地官方入口/兼容目录命中 " + (profile != null ? profile.DriverName + " / " + profile.DriverStatus : "")); } catch { } }
+                if (log != null) { try { log("driver lookup: " + lookupName + " -> 本地官方入口/兼容目录命中 " + (profile != null ? profile.DriverName + " / " + profile.DriverStatus : "")); } catch { } }
                 if (done != null) { try { done(profile); } catch { } }
                 return;
             }
+            string checkKey = key + (string.IsNullOrEmpty(vidPid) ? "" : "|" + vidPid);
             lock (_sync)
             {
-                if (_driverChecking.Contains(key))
+                if (_driverChecking.Contains(checkKey))
                 {
                     if (done != null) { try { done(profile); } catch { } }
                     return;
                 }
-                _driverChecking.Add(key);
+                _driverChecking.Add(checkKey);
             }
             DeviceKind kindCopy = kind;
+            bool isolatedCopy = isolatedGeneric;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 DeviceProfile result = profile;
                 try
                 {
-                    string query = name.Trim() + " 官方驱动 客户端 下载";
+                    string query = BuildDriverQuery(name, vidPid, brandHint);
                     string soUrl = "https://www.so.com/s?q=" + Uri.EscapeDataString(query);
                     string bingUrl = "https://www.bing.com/search?q=" + Uri.EscapeDataString(query) + "&setlang=zh-Hans";
                     string usedUrl = "";
@@ -565,30 +626,39 @@ namespace PeripheralBattery
                     {
                         lock (_sync)
                         {
-                            DeviceProfile p = GetOrCreateBasic(name, kindCopy);
+                            DeviceProfile p = isolatedCopy ? CreateBasicInternal(name, kindCopy) : GetOrCreateBasic(name, kindCopy);
                             if (p != null)
                             {
-                                AddSourceUnique(p.Sources, new DeviceSource(usedEngine + "：" + name.Trim() + " 驱动", usedUrl));
+                                AddSourceUnique(p.Sources, new DeviceSource(usedEngine + "：" + lookupName + " 驱动", usedUrl));
                                 // 360 与必应两个搜索入口都保留在资料来源中，方便手动复核
-                                if (usedEngine != "360搜索") AddSourceUnique(p.Sources, new DeviceSource("360搜索：" + name.Trim() + " 驱动", soUrl));
-                                else AddSourceUnique(p.Sources, new DeviceSource("必应搜索：" + name.Trim() + " 驱动", bingUrl));
+                                if (usedEngine != "360搜索") AddSourceUnique(p.Sources, new DeviceSource("360搜索：" + lookupName + " 驱动", soUrl));
+                                else AddSourceUnique(p.Sources, new DeviceSource("必应搜索：" + lookupName + " 驱动", bingUrl));
                                 if (string.IsNullOrEmpty(p.DriverSearchUrl)) p.DriverSearchUrl = usedUrl;
-                                if (string.IsNullOrEmpty(p.DriverUrl) || p.DriverStatus == "待联网匹配")
+                                if (string.IsNullOrEmpty(p.DriverName) || p.DriverStatus == "待联网匹配"
+                                    || p.DriverName.IndexOf("联网查找", StringComparison.Ordinal) >= 0
+                                    || p.DriverName.IndexOf("Windows 通用驱动", StringComparison.Ordinal) >= 0)
                                 {
                                     p.DriverUrl = usedUrl;
-                                    if (string.IsNullOrEmpty(p.DriverName) || p.DriverName.IndexOf("联网查找", StringComparison.Ordinal) >= 0)
-                                        p.DriverName = "官方驱动 / 客户端（联网搜索）";
+                                    p.DriverName = "官方驱动 / 客户端（联网搜索）";
+                                    p.DriverStatus = "已联网查找";
+                                }
+                                else if (string.IsNullOrEmpty(p.DriverUrl))
+                                {
+                                    p.DriverUrl = usedUrl;
                                     p.DriverStatus = "已联网查找";
                                 }
                                 p.DriverCheckedUtc = DateTime.UtcNow.ToString("o");
                                 p.UpdatedUtc = p.DriverCheckedUtc;
-                                try { CompatSupportCatalog.Shared.EnrichProfile(p, vidPid, name, kindCopy); } catch { }
-                                string pk = !string.IsNullOrEmpty(p.Key) ? p.Key : key;
-                                _profiles[pk] = p;
+                                try { CompatSupportCatalog.Shared.EnrichProfile(p, vidPid, lookupName, kindCopy); } catch { }
+                                if (!isolatedCopy)
+                                {
+                                    string pk = !string.IsNullOrEmpty(p.Key) ? p.Key : key;
+                                    _profiles[pk] = p;
+                                }
                                 result = p;
                             }
                         }
-                        Save();
+                        if (!isolatedCopy) Save();
                     }
                     if (log != null) { try { log("driver lookup: " + name.Trim() + " -> " + (result != null ? result.DriverName + " / " + result.DriverStatus : "none")); } catch { } }
                 }
@@ -598,7 +668,7 @@ namespace PeripheralBattery
                 }
                 finally
                 {
-                    lock (_sync) { _driverChecking.Remove(key); }
+                    lock (_sync) { _driverChecking.Remove(checkKey); }
                 }
                 if (done != null) { try { done(result); } catch { } }
             });

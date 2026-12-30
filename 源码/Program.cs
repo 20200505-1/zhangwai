@@ -414,12 +414,14 @@ namespace PeripheralBattery
                     return;
                 }
                 try { Native.SetProcessDPIAware(); } catch { }
-                // v18.54：在构造 AppState / 主界面 / 托盘之前，先用独立线程让任务栏透明引擎从磁盘配置直接生效，
-                // 启动速度和任务栏切换观感对齐 TranslucentTB（演示模式不触碰真实任务栏）。
+                // 启动时若上次已下载好新版本且自动更新开启：直接拉起替换脚本并退出，让更新后的新版本启动
                 bool demoArgs = false;
                 if (args != null)
                     for (int i = 0; i < args.Length; i++)
                         if (args[i] != null && args[i].StartsWith("--demo", StringComparison.OrdinalIgnoreCase)) { demoArgs = true; break; }
+                if (!demoArgs && AppUpdater.TryApplyPendingOnStartup(args)) return;
+                // v18.54：在构造 AppState / 主界面 / 托盘之前，先用独立线程让任务栏透明引擎从磁盘配置直接生效，
+                // 启动速度和任务栏切换观感对齐 TranslucentTB（演示模式不触碰真实任务栏）。
                 if (!demoArgs) { try { TaskbarEngine.KickStartup(); } catch { } }
                 try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
                 Application.EnableVisualStyles();
@@ -1411,6 +1413,38 @@ namespace PeripheralBattery
                 sb.AppendLine("[apple-bridge-info] profile=" + (ap != null ? ap.Model : "null") + " source=" + apSource + " fact=" + apFact
                     + " facts=" + (ap != null ? ap.Facts.Count : 0) + " sources=" + (ap != null ? ap.Sources.Count : 0) + " ok=" + (apSource && apFact));
 
+                // iQOO TWS 1e / vivo 蓝牙耳机识别为耳机并命中内置适配资料（Windows 免驱 + 系统蓝牙电量）
+                DeviceProfile iqooProf = AudioAdaptationCatalog.BuildProfile("iQOO TWS 1e", DeviceKind.Headset);
+                bool iqooProfOk = iqooProf != null && !string.IsNullOrEmpty(iqooProf.Brand)
+                    && iqooProf.Brand.IndexOf("iQOO", StringComparison.OrdinalIgnoreCase) >= 0
+                    && iqooProf.DriverStatus != null && iqooProf.DriverStatus.IndexOf("Windows 系统蓝牙", StringComparison.Ordinal) >= 0;
+                sb.AppendLine("[audio-iqoo] brand=" + (iqooProf != null ? iqooProf.Brand : "null")
+                    + " driver=" + (iqooProf != null ? iqooProf.DriverName : "null")
+                    + " status=" + (iqooProf != null ? iqooProf.DriverStatus : "null")
+                    + " facts=" + (iqooProf != null ? iqooProf.Facts.Count : 0) + " ok=" + iqooProfOk);
+
+                // 通用外接设备自动驱动查找：无具体型号时回退需继续自动查；带厂商名时可直接命中品牌官方驱动入口
+                DeviceProfile extFallback = ExternalDeviceCatalog.BuildProfile(new ExternalDeviceInfo
+                {
+                    Name = "USB 键盘", VidPid = "FFFF:FFFF", Manufacturer = "", Category = "USB 键盘",
+                    Kind = DeviceKind.Keyboard, Via = "USB / 2.4G", PnpClass = "Keyboard"
+                });
+                DeviceProfile extBranded = ExternalDeviceCatalog.BuildProfile(new ExternalDeviceInfo
+                {
+                    Name = "USB 键盘", VidPid = "FFFF:FFFF", Manufacturer = "Logitech", Category = "USB 键盘",
+                    Kind = DeviceKind.Keyboard, Via = "USB / 2.4G", PnpClass = "Keyboard"
+                });
+                bool extFallbackNeeds = DeviceProfileStore.NeedsDriverLookup(extFallback);
+                bool extBrandedAuto = !DeviceProfileStore.NeedsDriverLookup(extBranded)
+                    && extBranded.DriverName != null && extBranded.DriverName.IndexOf("Logitech", StringComparison.OrdinalIgnoreCase) >= 0;
+                DeviceProfile lookupBrandHit = null;
+                DeviceProfileStore.Shared.EnsureDriverLookupAsync("USB 键盘", DeviceKind.Keyboard, "FFFF:FFFF", true, delegate(DeviceProfile p) { lookupBrandHit = p; }, null, "Logitech");
+                bool lookupBrandOk = lookupBrandHit != null && lookupBrandHit.DriverName != null
+                    && lookupBrandHit.DriverName.IndexOf("Logitech", StringComparison.OrdinalIgnoreCase) >= 0;
+                sb.AppendLine("[driver-auto] fallbackNeeds=" + extFallbackNeeds + " fallbackDriver=" + (extFallback != null ? extFallback.DriverName : "null")
+                    + " brandedDriver=" + (extBranded != null ? extBranded.DriverName : "null") + " brandedStatus=" + (extBranded != null ? extBranded.DriverStatus : "null")
+                    + " brandedAuto=" + extBrandedAuto + " lookupBrandHint=" + lookupBrandOk + " ok=" + (extFallbackNeeds && extBrandedAuto && lookupBrandOk));
+
                 // v18.38：apple-airpods 控制引擎改为独立插件（plugins-repo\apple-airpods-*.zip），
                 // 识别到 AirPods 后按需自动下载安装到 plugins\apple-airpods；自检会实际走一遍插件初始化/迁移与安装流程。
                 try { PluginManager.Shared.Initialize(null, null); PluginManager.Shared.UpgradeInstalledFromRepo(); PluginManager.Shared.LoadInstalledAndRegister(); } catch { }
@@ -1761,6 +1795,8 @@ namespace PeripheralBattery
                     + "（当前 Windows 缓存电量仅在 BLE-HID 真实在线时采用）");
 
                 // v18.44：任务栏透明引擎（自研内嵌 TAP 模块）随包文件、导出符号与配置默认值自检
+                string tbEnsureErr;
+                TaskbarEngine.EnsureEngineDll(out tbEnsureErr);
                 string tbDllPath = TaskbarEngine.DllPath;
                 bool tbDllExists = File.Exists(tbDllPath);
                 long tbDllLen = 0;
@@ -2089,6 +2125,13 @@ namespace PeripheralBattery
                     catch (Exception cex) { sb.AppendLine("[compat] exception=" + cex.Message); }
                 }
                 catch (Exception mex) { sb.AppendLine("[market] exception=" + mex.Message); }
+                try
+                {
+                    string updDetail;
+                    bool updOk = AppUpdater.SelfTest(out updDetail);
+                    sb.AppendLine("[app-updater] " + updDetail + " ok=" + updOk);
+                }
+                catch (Exception uex) { sb.AppendLine("[app-updater] exception=" + uex.Message); }
             }
             catch (Exception ex)
             {

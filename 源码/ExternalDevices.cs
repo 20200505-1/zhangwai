@@ -337,7 +337,12 @@ namespace PeripheralBattery
             p.Summary = category + " · 硬件 ID " + info.VidPid;
             p.Description = "掌外通过 Windows 即插即用自动识别为「" + category + "」，硬件 ID " + info.VidPid
                 + (string.IsNullOrEmpty(info.PnpClass) ? "" : "，Windows 类别 " + info.PnpClass)
-                + "。已自动匹配驱动索引与官方资料入口；通用驱动由 Windows 提供，专用驱动/客户端可从设备资料中打开官方下载页或联网检索。";
+                + "。已自动匹配驱动索引与官方资料入口，并会在后台用厂商名 + 硬件 ID 联网查找对应的专用驱动/官方客户端；通用驱动由 Windows 提供，专用驱动可从设备资料中打开官方下载页或联网检索。";
+            string lookupName = info.Name;
+            string mfg = (info.Manufacturer ?? "").Trim();
+            if (mfg.Length > 0 && mfg.IndexOf("即插即用", StringComparison.Ordinal) < 0 && mfg.IndexOf("标准", StringComparison.Ordinal) < 0
+                && mfg.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) < 0 && lookupName.IndexOf(mfg, StringComparison.OrdinalIgnoreCase) < 0)
+                lookupName = mfg + " " + lookupName;
             p.Facts = new List<DeviceFact>();
             p.Facts.Add(new DeviceFact("设备类型", category));
             p.Facts.Add(new DeviceFact("连接方式", info.Via ?? "USB 即插即用"));
@@ -357,7 +362,7 @@ namespace PeripheralBattery
             else if (category.IndexOf("耳机", StringComparison.Ordinal) >= 0) extKind = DeviceKind.Headset;
             try
             {
-                OnlineLookupResult lk = OnlineDriverIndex.Shared.Lookup(info.VidPid, info.Name, extKind);
+                OnlineLookupResult lk = OnlineDriverIndex.Shared.Lookup(info.VidPid, lookupName, extKind);
                 if (lk != null)
                 {
                     List<OnlineDriverEntry> entries = lk.WebPreferred;
@@ -386,14 +391,21 @@ namespace PeripheralBattery
             catch { }
             try
             {
-                if (CompatSupportCatalog.Shared.EnrichProfile(p, info.VidPid, info.Name, extKind)) driverFound = driverFound || !string.IsNullOrEmpty(p.DriverName);
+                if (CompatSupportCatalog.Shared.EnrichProfile(p, info.VidPid, lookupName, extKind)) driverFound = driverFound || !string.IsNullOrEmpty(p.DriverName);
                 if (!driverFound && !string.IsNullOrEmpty(p.DriverName) && p.DriverName.IndexOf("Windows 通用驱动", StringComparison.Ordinal) < 0) driverFound = true;
+                if (driverFound && !string.IsNullOrEmpty(p.DriverName) && p.DriverName.IndexOf("Windows 通用驱动", StringComparison.Ordinal) < 0)
+                {
+                    bool hasDriverFact = false;
+                    for (int i = 0; i < p.Facts.Count; i++)
+                        if (string.Equals(p.Facts[i].Label, "适配驱动", StringComparison.OrdinalIgnoreCase)) { hasDriverFact = true; break; }
+                    if (!hasDriverFact) p.Facts.Add(new DeviceFact("适配驱动", p.DriverName + (string.IsNullOrEmpty(p.DriverStatus) ? "" : "（" + p.DriverStatus + "）")));
+                }
             }
             catch { }
 
             if (!driverFound)
             {
-                string query = info.Name + " " + info.VidPid + " 驱动 下载";
+                string query = lookupName + " " + info.VidPid + " 驱动 下载";
                 string bing = "https://www.bing.com/search?q=" + Uri.EscapeDataString(query) + "&setlang=zh-Hans";
                 string so = "https://www.so.com/s?q=" + Uri.EscapeDataString(query);
                 p.DriverName = "Windows 通用驱动（即插即用）";
@@ -468,6 +480,10 @@ namespace PeripheralBattery
                     if (!exists) p.Sources.Add(new DeviceSource(s.Title, s.Url));
                 }
             }
+            if (string.IsNullOrEmpty(p.Brand) && !string.IsNullOrEmpty(existing.Brand)) p.Brand = existing.Brand;
+            if (string.IsNullOrEmpty(p.Summary) || string.Equals(p.Summary, cat, StringComparison.Ordinal)) p.Summary = existing.Summary;
+            if (string.IsNullOrEmpty(p.Description)) p.Description = existing.Description;
+            if (string.IsNullOrEmpty(p.Model)) p.Model = existing.Model;
             if (string.IsNullOrEmpty(p.DriverName) && !string.IsNullOrEmpty(existing.DriverName))
             {
                 p.DriverName = existing.DriverName;

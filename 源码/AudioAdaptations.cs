@@ -234,7 +234,12 @@ namespace PeripheralBattery
                 "降噪/音效 · 固件更新 · 弹窗连接",
                 "https://www.mi.com/support/", "官方客户端",
                 "小米 / Redmi 耳机官方客户端为小米耳机 App（部分型号使用小米澎湃智联）；Windows 电量由系统蓝牙或兼容引擎读取。"));
-            l.Add(E("edifier", "漫步者", false, "edifier|lollipods|neobuds|tws|漫步者",
+            l.Add(E("iqoo", "iQOO / vivo", false, "iqoo|vivo|tws 1e",
+                "Windows 系统蓝牙免驱（手机端 iQOO 耳机 App）", "https://shop.vivo.com.cn/product/10009286",
+                "智能主动降噪 · 11mm 动圈 · 蓝牙 5.3 双设备连接 · 55ms 全链路游戏低延迟 · IP54 防尘防水 · 44 小时综合续航",
+                "https://shop.vivo.com.cn/product/10009286", "已适配电量（Windows 系统蓝牙免驱）",
+                "iQOO TWS 1e 官方未提供 Windows 电脑端控制客户端或 PC 驱动；Windows 下使用标准蓝牙音频免驱连接，掌外读取并显示 Windows 系统蓝牙电量与型号资料。主动降噪、音效、游戏低延迟等设置需在 iQOO / vivo 手机端「iQOO 耳机 App」中调整。"));
+            l.Add(E("edifier", "漫步者", false, "edifier|lollipods|neobuds|漫步者",
                 "Edifier Connect（官方）", "https://www.edifier.com/cn/zh/support",
                 "EQ 音效 · 降噪 · 固件更新",
                 "https://www.edifier.com/cn/zh/support", "官方客户端",
