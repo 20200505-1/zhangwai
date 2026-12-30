@@ -1,0 +1,10 @@
+HECATE 设备型号资料说明
+========================
+
+本插件（hecate-brand）中的设备型号、VID/PID、连接方式、能力声明、灯效模式、鼠标 DPI 与传感器等资料，
+来源为 HECATE 1.2.2 官方 Windows 客户端安装包内的 data\devices\*.json 配置文件
+（Copyright (C) EDIFIER Esports Technology Co., Ltd. / HECATE）。
+
+本插件仅用于识别设备型号并在掌外中展示上述公开配置所声明的能力与驱动说明，
+不包含 HECATE 官方客户端的可执行代码、动态库、USB 驱动安装包或固件，
+不静默安装驱动，也不发送设备控制命令。HECATE、漫步者电竞等名称与商标归其权利人所有。

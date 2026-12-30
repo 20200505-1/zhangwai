@@ -176,5 +176,45 @@ v18.22 补充：音频播放输出枚举与默认设备切换使用 Windows Core
          仅使用标准 A2DP / AVRCP / HFP 服务，不写入也不修改耳机固件或配置。
    必应搜索：设备资料/驱动检索仅请求公开网页（https://www.bing.com/search），不引入第三方组件。
 
+12. oppo-brand 插件型号资料（OppoPodsManager，GPL-3.0-or-later）
+   来源：OppoPodsManager，Copyright (C) 2026 Zhaoyi-ya
+         https://github.com/Zhaoyi-ya/OppoPodsManager
+   许可证：GNU General Public License v3.0 or later（插件包内附 GPL-3.0 全文与 NOTICE.txt）。
+   使用范围：仅使用其 Assets\Oplus\Data\DeviceModels.json 与 Assets\Vivo\Data\DeviceModels.json
+         中的型号名称、产品 ID、系列类型、SPP/UUID 与能力声明，整理为 178 款型号资料
+         （OPPO / OnePlus / realme 135 款，vivo / iQOO 43 款）；未复制其蓝牙控制协议实现，
+         不发送耳机控制命令，仅展示型号资料与 Windows 系统蓝牙连接/电量。
+
+13. hecate-brand 插件型号资料（HECATE 官方 Windows 客户端配置）
+   来源：HECATE 1.2.2 官方 Windows 客户端安装包内的 data\devices\*.json（34 条设备配置）。
+   使用范围：仅整理型号名称、VID/PID、连接方式、官方能力声明、灯效模式、鼠标 DPI/传感器、
+         固件升级与接收器配对等配置字段，插件包内附 NOTICE.txt；不包含官方客户端可执行程序、
+         动态库、驱动 INF 或固件，不静默安装驱动，不发送设备控制命令。
+
+14. xiaomi-brand 插件型号资料（小米商城 / 官方产品页公开规格）
+   来源：小米商城（m.mi.com / www.mi.com）公开在售与常见小米 / REDMI 耳机产品页规格信息。
+   说明：小米耳机 Android App（com.mi.earphone 1.39.0）为在线配置型客户端，安装包内不含离线
+         型号表或 Windows 驱动；插件仅整理 27 款型号名称、公开规格与官方 App 说明（插件包内附
+         NOTICE.txt），不包含小米 / REDMI 的代码、固件或驱动，不发送设备控制命令。
+
+15. gamepad-hub 插件游戏手柄 / 游戏外设驱动与信息（公开来源整理）
+   来源：驱动之家（drivers.mydrivers.com）游戏手柄分类与型号页公开的驱动 / 固件条目名称、版本、
+         发布日期、文件大小与链接；各品牌官方支持页面入口；致动官网（www.zd2015.com）PC/APP 软件下载、
+         说明书与网页驱动 HUB（hub.zd2015.com）公开说明；用户提供的 ASUS ROG Centurion 7.1 游戏耳机
+         官方安装包 HSROGCenturionEJQDv1117.exe（ROG71_Setup_1.1.17.exe）解析出的 INF 信息。
+   使用范围：仅整理型号名称、品牌、驱动条目元数据、官方 / 第三方链接与 ROG 安装包解析信息
+         （插件包内附 NOTICE.txt）；不包含任何驱动安装程序、固件或品牌客户端代码，不静默安装驱动，
+         不发送设备控制命令。联网检索优先请求 360 搜索公开结果页（https://www.so.com/s?q=），
+         失败时回退必应公开 RSS 搜索结果（https://www.bing.com/search?format=rss），
+         不引入第三方组件，不缓存或上传用户设备信息。
+
+16. 在线插件市场索引与网络测速在线节点（在线服务，不随包分发代码）
+   在线插件索引：默认从 GitHub Pages（20200505-1.github.io/zhangwai/plugins-repo/plugins-index.json）获取，
+                 失败时回退 Gitee 仓库原始文件；索引与插件包仅包含掌外自研插件及公开整理资料。
+   网络测速节点：Cloudflare Speed Test 公开端点（speed.cloudflare.com，HTTPS）。测速时仅发送随机生成的
+                 上行测试数据与标准 HTTP 请求，不携带账号、设备标识或本地隐私信息；不修改系统网络配置。
+   插件联网检索：gamepad-hub 等品牌插件查找公开驱动资料时使用 360 搜索、必应 RSS 等公开搜索结果页，
+                 不引入第三方组件，不缓存或上传用户设备信息。
+
 本程序未捆绑、下载或自动刷写任何第三方厂商固件；所有设备设置仅通过设备官方协议的
 本地蓝牙 / HID / USB 接口在当前软件内完成。

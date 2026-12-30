@@ -5,17 +5,24 @@
 掌外把多品牌外设电量与控制、按需插件市场、自研任务栏透明引擎、任务栏歌词与灵动岛面板、外观自定义和缓存清理，集中在一个浅色液态玻璃风格的托盘工具里。无广告、无强制登录，配置与数据保存在本机程序目录的 `data` 文件夹。
 
 - 官网：<https://20200505-1.github.io/zhangwai/>
-- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.6/ZhangwaiHub-v1.0.6.zip>
+- 下载：<https://github.com/20200505-1/zhangwai/releases/latest> ｜ <https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.7/ZhangwaiHub-v1.0.7.zip>
 - 问题反馈：<https://github.com/20200505-1/zhangwai/issues> ｜ <https://gitee.com/MrZhaoik/zhangwai/issues>
-- 当前版本：**v1.0.6**（2026-12-30）
+- 当前版本：**v1.0.7**（2026-12-30）
 
 ## 下载与升级
 
-1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.6.zip`。
+1. 从 [GitHub Releases](https://github.com/20200505-1/zhangwai/releases/latest) 或 [Gitee Releases](https://gitee.com/MrZhaoik/zhangwai/releases/latest) 下载 `ZhangwaiHub-v1.0.7.zip`。
 2. 解压到任意目录，运行 `掌外.exe` 即可，无需安装。
 3. 升级可交给内置自动更新（默认开启，可在「设置 → 关于掌外」关闭）：后台检查并下载校验后，点击托盘提示立即重启安装，或下次启动自动应用；手动升级时用新包覆盖程序文件即可，`data` 目录中的配置、设备资料、已安装插件与已接收文件保持不变。
 
 Windows 10 / 11（x64），依赖系统自带的 .NET Framework 4.x。
+
+## v1.0.7 更新
+
+- **在线插件市场**：启动后后台同步 GitHub Pages 官方插件索引，失败自动回退 Gitee 镜像并缓存到 `data\plugin-market-cache.json`；断网或同步失败回退随包离线仓库，不阻塞启动与设置页。插件市场标题显示来源状态「在线索引 / 正在同步在线索引 / 随包离线仓库」，安装包继续 SHA-256 校验。
+- **8 个品牌插件**：插件仓库新增 `oppo-brand`（OPPO / vivo / iQOO 耳机型号资料）、`hecate-brand`（HECATE 34 款设备配置与官方驱动说明）、`xiaomi-brand`（小米 / REDMI 27 款耳机公开规格）、`gamepad-hub`（129 款游戏手柄与游戏外设驱动条目、官方入口），连同 Apple AirPods、JBL、小度、西伯利亚共 8 个插件，官网 `docs\plugins-repo\` 与随包离线仓库同步发布。
+- **自研网络测速**：主界面标题栏「网络测速」按钮与托盘右键菜单均可打开 600×636 液态玻璃测速窗口；纯 C# 多线程引擎无第三方库、无外部进程，先采集 16 次 HTTPS 延迟与抖动，再用 8 路并发流式下载（50MB 分片续传）与 8 路并发上传测速，每阶段 1.8 秒预热 + 8 秒稳态窗口取平均；实时绘制最近 8.6 秒曲线，输出网络评级与场景建议，支持停止测速与一键复制结果；直连 Cloudflare 公开测速节点，不采集或上传设备信息。
+- **版本与文档同步**：软件内版本、User-Agent、官网、README、CHANGELOG、《使用说明.txt》《第三方开源声明.txt》统一更新至 v1.0.7。
 
 ## v1.0.6 更新
 
@@ -50,11 +57,16 @@ v1.0.0 首个公开版本记录见 [CHANGELOG.md](CHANGELOG.md) 与随包 `使�
 
 - **统一外设中心**：蓝牙、2.4G、通用 USB 音频与系统即插即用外设集中发现，分项电量、低电量变色提醒、设备连接弹窗、历史电量趋势；无专用协议时如实展示资料与官方入口。
 - **多品牌设备控制**：华为 FreeBuds（降噪 / 通透 / 三档强度 / 手势 / 空间音频等）、前行者 X87、华为星跃鼠标 GT、JBL Flip 6、索尼 WI-SP500、Apple AirPods（按需插件）、西伯利亚 XIBERIA（按需插件）等，按已验证能力开放，不伪造未验证功能。
-- **插件市场**：显示插件安装状态、占用大小与外部依赖，可手动启动、删除与安装；连接新设备时自动匹配对应驱动插件。
+- **在线插件市场**：设置页显示插件安装状态、占用大小与外部依赖，可手动启动、删除与安装；启动后后台同步官网 / Gitee 在线索引，离线自动回退随包仓库；连接新设备时自动匹配对应驱动插件。
   - Apple AirPods 控制插件：自研 Rust 直连引擎（WinUSB + usbip-win2 + L2CAP AAP），启用前确认并自动还原原厂驱动；usbip-win2 约 25 MB 按需下载。
   - JBL 便携音响品牌插件：39 款型号目录，Flip 6 支持音乐模式、自定义三频、Feedback Tone、PartyBoost 与系统音量。
   - 小度智能音箱品牌插件：29 款型号资料与局域网 DuerOS-Render 控制。
   - 西伯利亚 XIBERIA 品牌插件：覆盖 36F9、10D6:4801 等 USB / 2.4G 型号，按型号匹配标准版免驱 / X HUB / 旧版 7.1 驱动，统一控制播放音量与麦克风。
+  - OPPO / vivo 耳机品牌插件：收录 OPPO、OnePlus、realme、vivo、iQOO 等型号资料与官方入口（含 iQOO TWS 1e）。
+  - 小米 / REDMI 耳机品牌插件：27 款小米 / REDMI 耳机公开规格与官方 App 说明。
+  - HECATE 设备资料与驱动说明插件：34 款 HECATE 耳机、鼠标设备配置、灯效 / DPI 信息与官方驱动入口。
+  - 游戏手柄驱动与信息插件：129 款游戏手柄与游戏外设的驱动 / 固件条目元数据、品牌官方入口，联网检索优先 360 搜索并回退必应 RSS。
+- **自研网络测速**：主界面标题栏与托盘右键菜单均可打开浅色液态玻璃测速窗口；16 次延迟采样 + 8 路并发下载 / 上传，1.8s 预热 + 8s 稳态窗口平均，实时曲线、网络评级、场景建议、停止测速与复制结果；直连 Cloudflare 公开节点，不采集设备信息。
 - **自研任务栏透明引擎**：内嵌透明引擎，多场景（桌面 / 有窗口 / 最大化等）、多种外观与透明度、颜色与系统托盘文字明暗自动适配。
 - **任务栏歌词与灵动岛**：内嵌任务栏 / 沉浸任务栏 / Dock 栏 / 悬浮歌词四种模式；悬浮样式含透明歌词条、胶囊、灵动岛面板；播放控制、封面、逐字填充、超长歌词单向滚动；点击内嵌媒体卡弹出深色液态玻璃迷你播放器，支持三行歌词、进度条、可调透明度与本地收藏夹；识别 QQ 音乐、酷狗音乐、酷我音乐、网易云音乐等系统媒体会话，兼容 LxMine 同源歌词与封面。
 - **驱动与兼容目录**：按具体 VID:PID 统一匹配网页驱动、品牌官方入口与 BatteryHub / HeadsetControl 同类软件兼容参考；已识别设备缺少专用驱动时后台按「厂商名 + 设备名 + VID:PID」自动联网查找；不自动安装第三方程序。
@@ -73,8 +85,12 @@ v1.0.0 首个公开版本记录见 [CHANGELOG.md](CHANGELOG.md) 与随包 `使�
 ## 仓库结构
 
 ```text
-docs/                  官网静态页面（GitHub Pages）
+docs/                  官网静态页面（GitHub Pages）与 plugins-repo/ 在线插件索引及插件包
 源码/                  掌外 C# 主程序、构建脚本与各插件 / 引擎源码
+  NetworkSpeedTest.cs 自研网络测速引擎（延迟 / 并发下载 / 并发上传 / 曲线与评级）
+  NetSpeedForm.cs     液态玻璃网络测速窗口
+  Plugins/GamepadHub/ 游戏手柄驱动与信息插件源码
+  Plugins/OppoBrand/  OPPO / vivo 耳机品牌插件源码
   build.ps1            编译 掌外.exe（Windows 自带 csc.exe）
   build-plugins.ps1    构建按需插件包
   AppUpdateService.cs  软件版本检查、双源下载与 GitHub 下载统计

@@ -2,6 +2,7 @@
 dist/
 *.zip
 *.7z
+!docs/plugins-repo/*.zip
 *.pdb
 *.user
 *~

@@ -1453,28 +1453,96 @@ namespace PeripheralBattery
                 string[] applePkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "apple-airpods-*.zip") : new string[0];
                 string[] jblPkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "jbl-portable-*.zip") : new string[0];
                 string[] xdPkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "xiaodu-brand-*.zip") : new string[0];
+                string[] oppoPkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "oppo-brand-*.zip") : new string[0];
+                string[] hecatePkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "hecate-brand-*.zip") : new string[0];
+                string[] xiaomiPkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "xiaomi-brand-*.zip") : new string[0];
+                string[] gamepadPkgs = Directory.Exists(PluginManager.RepoDir) ? Directory.GetFiles(PluginManager.RepoDir, "gamepad-hub-*.zip") : new string[0];
                 string applePkg = applePkgs.Length > 0 ? applePkgs[0] : "";
                 string jblPkg = jblPkgs.Length > 0 ? jblPkgs[0] : "";
                 string xdPkg = xdPkgs.Length > 0 ? xdPkgs[0] : "";
+                string oppoPkg = oppoPkgs.Length > 0 ? oppoPkgs[0] : "";
+                string hecatePkg = hecatePkgs.Length > 0 ? hecatePkgs[0] : "";
+                string xiaomiPkg = xiaomiPkgs.Length > 0 ? xiaomiPkgs[0] : "";
+                string gamepadPkg = gamepadPkgs.Length > 0 ? gamepadPkgs[0] : "";
                 bool applePluginDone = PluginManager.Shared.IsInstalled("apple-airpods");
                 bool jblPluginDone = PluginManager.Shared.IsInstalled(PluginManager.JblPortablePluginId);
                 bool xdPluginDone = PluginManager.Shared.IsInstalled("xiaodu-brand");
-                bool pluginRepoOk = File.Exists(PluginManager.LocalIndexPath) && applePkg.Length > 0 && jblPkg.Length > 0 && xdPkg.Length > 0;
+                bool oppoPkgInIndex = false;
+                bool hecatePkgInIndex = false;
+                bool xiaomiPkgInIndex = false;
+                bool gamepadPkgInIndex = false;
+                string idxTxt = "";
+                try { idxTxt = File.Exists(PluginManager.LocalIndexPath) ? File.ReadAllText(PluginManager.LocalIndexPath) : ""; } catch { }
+                oppoPkgInIndex = idxTxt.IndexOf("\"oppo-brand\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                hecatePkgInIndex = idxTxt.IndexOf("\"hecate-brand\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                xiaomiPkgInIndex = idxTxt.IndexOf("\"xiaomi-brand\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                gamepadPkgInIndex = idxTxt.IndexOf("\"gamepad-hub\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool pluginRepoOk = File.Exists(PluginManager.LocalIndexPath) && applePkg.Length > 0 && jblPkg.Length > 0 && xdPkg.Length > 0
+                    && oppoPkg.Length > 0 && oppoPkgInIndex && hecatePkg.Length > 0 && hecatePkgInIndex && xiaomiPkg.Length > 0 && xiaomiPkgInIndex
+                    && gamepadPkg.Length > 0 && gamepadPkgInIndex;
                 DeviceState detAirpods = new DeviceState { Kind = DeviceKind.Headset, Name = "relink脑机３型", ApplePid = AirPodsModels.PidAirPodsPro2UsbC };
                 DeviceState detOther = new DeviceState { Kind = DeviceKind.Headset, Name = "HUAWEI FreeBuds Pro 2" };
                 DeviceState detJblCharge = new DeviceState { Kind = DeviceKind.Speaker, Name = "JBL Charge 5" };
                 DeviceState detJblFlip = new DeviceState { Kind = DeviceKind.Speaker, Name = "JBL Flip 6" };
+                DeviceState detOppo = new DeviceState { Kind = DeviceKind.Headset, Name = "OPPO Enco X2" };
+                DeviceState detVivo = new DeviceState { Kind = DeviceKind.Headset, Name = "vivo TWS 4" };
+                DeviceState detIqoo = new DeviceState { Kind = DeviceKind.Headset, Name = "iQOO TWS 1e" };
+                DeviceState detHecate = new DeviceState { Kind = DeviceKind.Headset, Name = "HECATE G2 PRO", VidPid = "35BB:A100" };
+                DeviceState detHecateMouse = new DeviceState { Kind = DeviceKind.Mouse, Name = "HECATE G5M ULTRA", VidPid = "35BB:D018" };
+                DeviceState detXiaomi = new DeviceState { Kind = DeviceKind.Headset, Name = "REDMI Buds 8 Pro" };
+                DeviceState detXiaomi2 = new DeviceState { Kind = DeviceKind.Headset, Name = "Xiaomi Buds 5 Pro" };
+                DeviceState detGameSir = new DeviceState { Kind = DeviceKind.Gamepad, Name = "GameSir G7 SE" };
+                DeviceState detBetop = new DeviceState { Kind = DeviceKind.Gamepad, Name = "BETOP 阿修罗2 Pro" };
+                DeviceState detZdal = new DeviceState { Kind = DeviceKind.Gamepad, Name = "致动 超级传奇卓越" };
+                DeviceState detXinput = new DeviceState { Kind = DeviceKind.Gamepad, Name = "XINPUT compatible HID device" };
+                DeviceState detRogCenturion = new DeviceState { Kind = DeviceKind.Headset, Name = "ASUS ROG Centurion 7.1", VidPid = "0B05:1815" };
                 string detId = PluginManager.PluginIdForDevice(detAirpods);
                 string detOtherId = PluginManager.PluginIdForDevice(detOther);
                 string detJblChargeId = PluginManager.PluginIdForDevice(detJblCharge);
                 string detJblFlipId = PluginManager.PluginIdForDevice(detJblFlip);
+                string detOppoId = PluginManager.PluginIdForDevice(detOppo);
+                string detVivoId = PluginManager.PluginIdForDevice(detVivo);
+                string detIqooId = PluginManager.PluginIdForDevice(detIqoo);
+                string detHecateId = PluginManager.PluginIdForDevice(detHecate);
+                string detHecateMouseId = PluginManager.PluginIdForDevice(detHecateMouse);
+                string detXiaomiId = PluginManager.PluginIdForDevice(detXiaomi);
+                string detXiaomi2Id = PluginManager.PluginIdForDevice(detXiaomi2);
+                string detGameSirId = PluginManager.PluginIdForDevice(detGameSir);
+                string detBetopId = PluginManager.PluginIdForDevice(detBetop);
+                string detZdalId = PluginManager.PluginIdForDevice(detZdal);
+                string detXinputId = PluginManager.PluginIdForDevice(detXinput);
+                string detRogCenturionId = PluginManager.PluginIdForDevice(detRogCenturion);
                 bool pluginDetectOk = string.Equals(detId, PluginManager.AppleAirPodsPluginId, StringComparison.OrdinalIgnoreCase) && detOtherId.Length == 0
                     && string.Equals(detJblChargeId, PluginManager.JblPortablePluginId, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(detJblFlipId, PluginManager.JblPortablePluginId, StringComparison.OrdinalIgnoreCase);
+                bool oppoDetectOk = string.Equals(detOppoId, "oppo-brand", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detVivoId, "oppo-brand", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detIqooId, "oppo-brand", StringComparison.OrdinalIgnoreCase)
+                    && detOtherId.Length == 0;
+                bool brandDetectOk = string.Equals(detHecateId, "hecate-brand", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detHecateMouseId, "hecate-brand", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detXiaomiId, "xiaomi-brand", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detXiaomi2Id, "xiaomi-brand", StringComparison.OrdinalIgnoreCase)
+                    && detOtherId.Length == 0;
+                bool gamepadDetectOk = string.Equals(detGameSirId, "gamepad-hub", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detBetopId, "gamepad-hub", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detZdalId, "gamepad-hub", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detXinputId, "gamepad-hub", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(detRogCenturionId, "gamepad-hub", StringComparison.OrdinalIgnoreCase);
                 sb.AppendLine("[plugin] repoOk=" + pluginRepoOk + " index=" + File.Exists(PluginManager.LocalIndexPath)
                     + " applePkg=" + (applePkg.Length > 0) + " jblPkg=" + (jblPkg.Length > 0) + " xdPkg=" + (xdPkg.Length > 0)
+                    + " oppoPkg=" + (oppoPkg.Length > 0) + " oppoInIndex=" + oppoPkgInIndex
+                    + " hecatePkg=" + (hecatePkg.Length > 0) + " hecateInIndex=" + hecatePkgInIndex
+                    + " xiaomiPkg=" + (xiaomiPkg.Length > 0) + " xiaomiInIndex=" + xiaomiPkgInIndex
+                    + " gamepadPkg=" + (gamepadPkg.Length > 0) + " gamepadInIndex=" + gamepadPkgInIndex
                     + " ensureApple=" + selftestPluginOk + " appleInstalled=" + applePluginDone + " jblInstalled=" + jblPluginDone + " xdInstalled=" + xdPluginDone
                     + " detectOk=" + pluginDetectOk + " detected=" + detId + " jblCharge=" + detJblChargeId + " jblFlip=" + detJblFlipId
+                    + " oppoDetectOk=" + oppoDetectOk + " detectedOppo=" + detOppoId + " detectedVivo=" + detVivoId + " detectedIqoo=" + detIqooId
+                    + " brandDetectOk=" + brandDetectOk + " detectedHecate=" + detHecateId + " detectedHecateMouse=" + detHecateMouseId
+                    + " detectedXiaomi=" + detXiaomiId + " detectedXiaomi2=" + detXiaomi2Id
+                    + " gamepadDetectOk=" + gamepadDetectOk + " detectedGameSir=" + detGameSirId + " detectedBetop=" + detBetopId
+                    + " detectedZdal=" + detZdalId + " detectedXinput=" + detXinputId + " detectedRogCenturion=" + detRogCenturionId
+                    + " huaweiId=" + (detOtherId.Length == 0 ? "<none>" : detOtherId)
                     + " dir=" + PluginManager.PluginsDir + " installed=\"" + PluginManager.Shared.InstalledSummary() + "\"");
 
                 // v18.38：掌外 AirPods 自研直连引擎（WinUSB + usbip-win2 + L2CAP 0x1001 AAP，GUI 子系统无控制台）

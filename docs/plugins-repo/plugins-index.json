@@ -1,0 +1,261 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "apple-airpods",
+      "name": "Apple AirPods 控制插件",
+      "version": "1.2.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "掌外自研 AirPods 直连引擎（Rust，WinUSB + usbip-win2 + L2CAP 0x1001 AAP）：降噪 / 通透 / 自适应 / 关闭、H2 功能与精准电量。识别到 AirPods 后按需下载安装；只安装不自动接管蓝牙，启用前会提示确认。",
+      "devices": [
+        "apple.airpods"
+      ],
+      "package": "apple-airpods-1.2.0.zip",
+      "url": "",
+      "sha256": "dc38960df803f0c70002ba1643c27194322efb0795f6418a9ebe57d80ea45816",
+      "size": 368671,
+      "entryExe": "zw-airpods-engine.exe",
+      "dependencies": [
+        {
+          "id": "usbip-win2",
+          "name": "usbip-win2 系统组件",
+          "downloadBytes": 26214400,
+          "probe": "usbip",
+          "note": "首次启用 AirPods 控制时从官方 GitHub Release 按需下载并静默安装；已安装则不再下载"
+        }
+      ],
+      "keywords": [
+        "airpods"
+      ]
+    },
+    {
+      "id": "jbl-portable",
+      "name": "JBL 便携音响控制插件",
+      "version": "1.2.1",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "JBL 便携音响品牌插件：识别全系 39 款型号并展示资料/协议能力；Flip 6 完整支持音乐模式、自定义三频、Feedback Tone、PartyBoost 与系统音量；其他型号当前开放系统音量与适配说明（不伪造未验证控制）。",
+      "devices": [
+        "jbl.speaker"
+      ],
+      "package": "jbl-portable-1.2.1.zip",
+      "url": "",
+      "sha256": "a323697d59fee746faf7f596615179dea9bb9ab338ca0c0887ecb7f27afad659",
+      "size": 37082,
+      "assembly": "JblPlugin.dll",
+      "entryType": "PeripheralBattery.JblPluginEntry",
+      "keywords": [
+        "jbl",
+        "harman kardon"
+      ]
+    },
+    {
+      "id": "xiaodu-brand",
+      "name": "小度智能音箱品牌插件",
+      "version": "1.2.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "小度全系列 29 款型号资料与局域网 DuerOS-Render 控制：自动发现同一局域网的小度音箱/智能屏，提供设备资料卡片与设置页（音量、静音、播放/暂停/停止、本机音频投放）；不占用蓝牙、无需登录百度账号。",
+      "devices": [
+        "xiaodu.speaker"
+      ],
+      "package": "xiaodu-brand-1.2.0.zip",
+      "url": "",
+      "sha256": "6023b4d403f9007cc12aff5b039b801a4ef1e71d47def7103c2bff1cd2200d31",
+      "size": 40005,
+      "assembly": "XiaoduPlugin.dll",
+      "entryType": "PeripheralBattery.XiaoduPluginEntry",
+      "keywords": [
+        "xiaodu",
+        "小度",
+        "小度音箱",
+        "小度智能屏"
+      ]
+    },
+    {
+      "id": "xiberia-brand",
+      "name": "西伯利亚 XIBERIA 控制插件",
+      "version": "1.0.3",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "西伯利亚 XIBERIA 全品牌音频插件：识别所有西伯利亚 USB 音频设备（含 36F9 自有厂商号、10D6:4801 的 2.4G 接收器与改名设备），按型号匹配官方驱动；标准版免驱不误装 X HUB，2.4G 接收器电量未回报时如实提示、不猜测，X HUB 型号后台自动下载官方安装包；统一控制播放音量/静音、麦克风增益/静音、默认播放与录音设备。插件本体仅十几 KB，不内置官方安装包。",
+      "devices": [
+        "xiberia.headset",
+        "xiberia.speaker"
+      ],
+      "package": "xiberia-brand-1.0.3.zip",
+      "url": "",
+      "sha256": "59a594c4a1e92f4a14ed61b4cb03abe9f269e1c99bba608eaa46ad0c7acc21a7",
+      "size": 16799,
+      "assembly": "XiberiaPlugin.dll",
+      "entryType": "PeripheralBattery.XiberiaPluginEntry",
+      "keywords": [
+        "xiberia",
+        "西伯利亚",
+        "k03s",
+        "k06s"
+      ]
+    },
+    {
+      "id": "oppo-brand",
+      "name": "OPPO / vivo 耳机品牌资料插件",
+      "version": "1.0.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "OPPO / OnePlus / realme 135 款 + vivo / iQOO 43 款耳机型号资料与能力识别：按设备名匹配型号，展示官方型号表声明的降噪、通透、EQ、空间音频、双设备、查找耳机等能力与型号 ID/协议信息；支持 178 款型号搜索、手动指定型号，并展示掌外读取到的系统蓝牙连接与电量。能力资料来自开源项目 Zhaoyi-ya/OppoPodsManager（GPL-3.0）；当前仅设备资料与系统蓝牙电量，不伪造耳机协议控制。",
+      "devices": [
+        "oppo.headset",
+        "vivo.headset"
+      ],
+      "package": "oppo-brand-1.0.0.zip",
+      "url": "",
+      "sha256": "8e48544db20641f6b2bafb699732a505256c5fcf77ac3aa651ffd696272549d9",
+      "size": 38250,
+      "assembly": "OppoPlugin.dll",
+      "entryType": "PeripheralBattery.OppoPluginEntry",
+      "keywords": [
+        "oppo",
+        "oneplus",
+        "realme",
+        "enco",
+        "vivo",
+        "iqoo",
+        "dizo"
+      ]
+    },
+    {
+      "id": "hecate-brand",
+      "name": "HECATE 设备资料与驱动说明插件",
+      "version": "1.0.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "HECATE（漫步者电竞）全系列设备资料插件：整理 HECATE 1.2.2 官方 Windows 客户端中的 34 条设备配置，覆盖耳机 27 款、音响 2 款、鼠标 5 款；按 VID:PID 或型号名自动识别，展示 2.4G / 有线 / 蓝牙连接、THX / 7.1 / EQ / 降噪、灯效模式、鼠标 DPI 与传感器、固件升级及接收器配对等官方能力声明，并检测本机 HECATE 官方客户端与驱动说明。插件不内置官方驱动安装包，不静默安装驱动，不发送控制命令。",
+      "devices": [
+        "hecate.headset",
+        "hecate.speaker",
+        "hecate.mouse",
+        "hecate.any"
+      ],
+      "package": "hecate-brand-1.0.0.zip",
+      "url": "",
+      "sha256": "1a819a23687c33fc5a60c41b809ba3e249c84dc5542c4840a5d18a5d65d19701",
+      "size": 27218,
+      "assembly": "HecatePlugin.dll",
+      "entryType": "PeripheralBattery.HecatePluginEntry",
+      "keywords": [
+        "hecate",
+        "猎刃",
+        "35bb",
+        "g2 pro",
+        "g2pro",
+        "g4 pro",
+        "g5 max",
+        "g3 max",
+        "g5m",
+        "g3m",
+        "g2m",
+        "gx03",
+        "gx05",
+        "gx07",
+        "g1500",
+        "g2000",
+        "v3 max",
+        "v5 max",
+        "gm500"
+      ]
+    },
+    {
+      "id": "xiaomi-brand",
+      "name": "小米 / REDMI 耳机资料与驱动说明插件",
+      "version": "1.0.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "小米 / REDMI 耳机资料插件：收录 27 款官方商城在售 / 常见耳机（Xiaomi Buds 6、Buds 5 Pro、开放式耳机 Pro、耳夹式耳机、骨传导耳机 2、REDMI Buds 8 / 8 Pro / 8S、Buds 7S、Buds 6 Pro、Buds 5 Pro、头戴降噪耳机等），按型号名自动识别，展示主动降噪、音频编码、单元结构、续航、连接方式等官方商城公开规格，并说明官方 App 与 Windows 蓝牙驱动使用方式。小米耳机 Android App 1.39.0 为在线配置型客户端，不含离线型号表或 Windows 驱动；本插件仅展示公开资料，不发送控制命令。",
+      "devices": [
+        "xiaomi.headset"
+      ],
+      "package": "xiaomi-brand-1.0.0.zip",
+      "url": "",
+      "sha256": "1795c30046b71c495fd33c107d38015f1cbf07e569b08819ded74eb4fdb95a34",
+      "size": 24439,
+      "assembly": "XiaomiPlugin.dll",
+      "entryType": "PeripheralBattery.XiaomiPluginEntry",
+      "keywords": [
+        "xiaomi buds",
+        "xiaomi 开放式",
+        "xiaomi 耳夹式",
+        "xiaomi 骨传导",
+        "xiaomi 双磁",
+        "redmi buds",
+        "redmi clip",
+        "redmi 头戴",
+        "小米 buds",
+        "小米活塞",
+        "小米蓝牙耳机",
+        "红米耳机",
+        "红米 buds",
+        "xiaomi earbuds",
+        "redmi earbuds",
+        "mi buds"
+      ]
+    },
+    {
+      "id": "gamepad-hub",
+      "name": "游戏手柄驱动与信息插件",
+      "version": "1.0.0",
+      "vendor": "掌外 ZhangwaiHub",
+      "description": "主流游戏手柄 / 游戏外设品牌驱动与信息插件：覆盖北通、飞智、盖世小鸡、八位堂、致动、莱仕达、机械师、雷蛇、罗技、微软 Xbox、索尼 PlayStation、任天堂、华硕 ROG、雷柏、赛睿、图马思特、双飞燕等 17 个品牌共百余条型号资料。按 VID:PID、型号关键词自动识别，支持手动从型号库选择；展示官方驱动 / HUB / 型号页入口，并可在「驱动与信息」窗口联网检索当前型号的最新驱动、固件与说明。另收录 ASUS ROG Centurion 7.1 游戏耳机官方安装包（HSROGCenturionEJQDv1117.exe）解析出的 INF / 驱动版本 / 硬件 ID 资料（该附件为耳机音频驱动而非手柄驱动）。插件不内置安装包、不静默安装驱动、不发送控制命令。",
+      "devices": [
+        "gamepad.any",
+        "rog.headset"
+      ],
+      "package": "gamepad-hub-1.0.0.zip",
+      "url": "",
+      "sha256": "1b933ef70c139074b1bfdcc46309c778788de6c418058de053ba34d4dca35828",
+      "size": 52735,
+      "assembly": "GamepadPlugin.dll",
+      "entryType": "PeripheralBattery.GamepadPluginEntry",
+      "keywords": [
+        "gamepad",
+        "game pad",
+        "controller",
+        "手柄",
+        "joystick",
+        "xinput",
+        "xbox",
+        "dualsense",
+        "dualshock",
+        "playstation",
+        "ps4",
+        "ps5",
+        "switch pro",
+        "joy-con",
+        "joycon",
+        "betop",
+        "北通",
+        "flydigi",
+        "飞智",
+        "gamesir",
+        "盖世小鸡",
+        "xiaoji",
+        "小鸡",
+        "8bitdo",
+        "八位堂",
+        "致动",
+        "zd2015",
+        "pxn",
+        "莱仕达",
+        "machenike",
+        "机械师",
+        "razer",
+        "雷蛇",
+        "logitech",
+        "罗技",
+        "rapoo",
+        "雷柏",
+        "thrustmaster",
+        "图马思特",
+        "steelseries",
+        "赛睿",
+        "bloody",
+        "双飞燕",
+        "rog",
+        "centurion"
+      ]
+    }
+  ]
+}

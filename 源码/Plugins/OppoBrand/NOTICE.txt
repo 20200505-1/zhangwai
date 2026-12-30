@@ -1,0 +1,21 @@
+oppo-brand 插件型号资料与能力数据来源声明
+
+本插件的型号名称、产品 ID、协议能力声明等静态数据来自开源项目：
+
+    OppoPodsManager
+    Copyright (C) 2026 Zhaoyi-ya
+    https://github.com/Zhaoyi-ya/OppoPodsManager
+    许可证：GNU General Public License v3.0 or later（见 LICENSE-GPL-3.0.txt）
+
+具体使用的来源文件：
+  - Assets/Oplus/Data/DeviceModels.json
+  - Assets/Vivo/Data/DeviceModels.json
+
+修改与使用说明：
+  1. 掌外仅从上述 JSON 型号表中提取型号名称、产品 ID、系列类型、SPP/UUID 与 function/feature
+     能力声明，整理成插件内置的 178 款型号资料库（OPPO / OnePlus / realme 135 款，
+     vivo / iQOO 43 款）。
+  2. 本插件未复制 OppoPodsManager 的蓝牙控制协议实现，不发送任何耳机控制命令；
+     只展示设备资料、型号能力声明以及掌外本身读取到的 Windows 系统蓝牙电量。
+  3. 本插件整体按 GNU General Public License v3.0 许可分发；源码随掌外源码仓库提供。
+  4. 能力声明来自社区对官方型号表的整理，实际可用功能取决于耳机固件与官方手机 App。

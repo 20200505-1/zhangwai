@@ -1,0 +1,22 @@
+{
+  "id": "oppo-brand",
+  "name": "OPPO / vivo 耳机品牌资料插件",
+  "version": "1.0.0",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "OPPO / OnePlus / realme 135 款 + vivo / iQOO 43 款耳机型号资料与能力识别：按设备名匹配型号，展示官方型号表声明的降噪、通透、EQ、空间音频、双设备、查找耳机等能力与型号 ID/协议信息；支持 178 款型号搜索、手动指定型号，并展示掌外读取到的系统蓝牙连接与电量。能力资料来自开源项目 Zhaoyi-ya/OppoPodsManager（GPL-3.0）；当前仅设备资料与系统蓝牙电量，不伪造耳机协议控制。",
+  "devices": [
+    "oppo.headset",
+    "vivo.headset"
+  ],
+  "keywords": [
+    "oppo",
+    "oneplus",
+    "realme",
+    "enco",
+    "vivo",
+    "iqoo",
+    "dizo"
+  ],
+  "assembly": "OppoPlugin.dll",
+  "entryType": "PeripheralBattery.OppoPluginEntry"
+}

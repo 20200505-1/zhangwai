@@ -1,0 +1,30 @@
+{
+  "id": "xiaomi-brand",
+  "name": "小米 / REDMI 耳机资料与驱动说明插件",
+  "version": "1.0.0",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "小米 / REDMI 耳机资料插件：收录 27 款官方商城在售 / 常见耳机（Xiaomi Buds 6、Buds 5 Pro、开放式耳机 Pro、耳夹式耳机、骨传导耳机 2、REDMI Buds 8 / 8 Pro / 8S、Buds 7S、Buds 6 Pro、Buds 5 Pro、头戴降噪耳机等），按型号名自动识别，展示主动降噪、音频编码、单元结构、续航、连接方式等官方商城公开规格，并说明官方 App 与 Windows 蓝牙驱动使用方式。小米耳机 Android App 1.39.0 为在线配置型客户端，不含离线型号表或 Windows 驱动；本插件仅展示公开资料，不发送控制命令。",
+  "devices": [
+    "xiaomi.headset"
+  ],
+  "keywords": [
+    "xiaomi buds",
+    "xiaomi 开放式",
+    "xiaomi 耳夹式",
+    "xiaomi 骨传导",
+    "xiaomi 双磁",
+    "redmi buds",
+    "redmi clip",
+    "redmi 头戴",
+    "小米 buds",
+    "小米活塞",
+    "小米蓝牙耳机",
+    "红米耳机",
+    "红米 buds",
+    "xiaomi earbuds",
+    "redmi earbuds",
+    "mi buds"
+  ],
+  "assembly": "XiaomiPlugin.dll",
+  "entryType": "PeripheralBattery.XiaomiPluginEntry"
+}

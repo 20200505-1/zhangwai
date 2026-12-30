@@ -19,7 +19,7 @@ namespace PeripheralBattery
         private readonly DevRow[] _rows = new DevRow[6];
 
         // 第 1 页：快捷管理
-        private RectangleF _openRect, _refreshRect, _autoRect, _stripRect;
+        private RectangleF _openRect, _refreshRect, _autoRect, _stripRect, _speedRect;
         private RectangleF _secRect, _headsetRect;
         private RectangleF _maxRowRect, _maxMinus, _maxPill, _maxPlus;
         private RectangleF _thRowRect, _thMinus, _thPill, _thPlus;
@@ -40,6 +40,7 @@ namespace PeripheralBattery
         private readonly RectangleF[] _lAlignChips = new RectangleF[3];
         private RectangleF _lAuxRect, _lCoverRect, _lInfoRect, _lSimRect, _lLockRect, _lRescanRect, _lOpenSettingsRect;
         public Action OpenSettingsRequested;
+        public Action OpenSpeedTestRequested;
 
         private int _page;
         private int _expandedState = -1;
@@ -495,6 +496,7 @@ namespace PeripheralBattery
             _thRowRect = _thMinus = _thPill = _thPlus = RectangleF.Empty;
             _tbSecRect = _tbEnableRect = _tbBorderRect = _tbAppearRect = RectangleF.Empty;
             _devSecRect = _emptyRect = _exitRect = RectangleF.Empty;
+            _speedRect = RectangleF.Empty;
             _backRect = _statusRect = _p1EnableRect = _p1BorderRect = _stateHeadRect = RectangleF.Empty;
             _stateExpandRect = _colorBtnRect = _colorSwatchRect = _opPillRect = _opMinusRect = _opPlusRect = RectangleF.Empty;
             for (int i = 0; i < _stateRowRects.Length; i++) _stateRowRects[i] = RectangleF.Empty;
@@ -526,6 +528,7 @@ namespace PeripheralBattery
             _autoRect = new RectangleF(pad, y, rw, 36f); y += 36f;
             _stripRect = new RectangleF(pad, y, rw, 36f); y += 36f;
             _lyricsEntryRect = new RectangleF(pad, y, rw, 36f); y += 36f;
+            _speedRect = new RectangleF(pad, y, rw, 36f); y += 36f;
 
             // 状态栏显示设置
             _secRect = new RectangleF(pad + 6f, y, rw - 12f, 22f); y += 22f;
@@ -704,6 +707,7 @@ namespace PeripheralBattery
             if (_autoRect.Contains(pt)) return "auto";
             if (_stripRect.Contains(pt)) return "strip";
             if (_lyricsEntryRect.Contains(pt)) return "lyrics";
+            if (_speedRect.Contains(pt)) return "speedtest";
             if (_headsetRect.Contains(pt)) return "headset";
             if (_maxMinus.Contains(pt)) return "max-";
             if (_maxPlus.Contains(pt)) return "max+";
@@ -750,6 +754,7 @@ namespace PeripheralBattery
 
             if (p == "open") { try { Hide(); } catch { } if (OpenMainRequested != null) OpenMainRequested(); return; }
             if (p == "refresh") { try { Hide(); } catch { } if (RefreshRequested != null) RefreshRequested(); return; }
+            if (p == "speedtest") { try { Hide(); } catch { } if (OpenSpeedTestRequested != null) OpenSpeedTestRequested(); return; }
             if (p == "exit") { try { Hide(); } catch { } if (ExitRequested != null) ExitRequested(); return; }
             if (p == "lyrics")
             {
@@ -911,6 +916,7 @@ namespace PeripheralBattery
             string lval = TaskbarLyricsConfig.ModeLabel(lcfg.Mode);
             if (lcfg.Mode == "floating") lval += " · " + TaskbarLyricsConfig.FloatStyleLabel(lcfg.FloatStyle);
             DrawValueRow(g, _lyricsEntryRect, "lyrics", "note", "任务栏歌词与展示模式", lval, true, true);
+            DrawItem(g, _speedRect, "speedtest", "speed", "网络测速（自研多线程）", "打开", false, false);
 
             DrawSectionHeader(g, _secRect, "状态栏显示设置", "");
             DrawValueRow(g, _headsetRect, "headset", "headset", "耳机任务栏电量",
@@ -1473,6 +1479,12 @@ namespace PeripheralBattery
                         g.DrawPath(p, wp);
                     g.DrawLine(p, x + 3.5f, y + 7f, x + w - 3.5f, y + 7f);
                     g.DrawLine(p, x + 5.2f, y + 4.6f, x + 5.6f, y + 4.6f);
+                }
+                else if (key == "speed")
+                {
+                    g.DrawArc(p, x + 2.5f, y + 2.5f, w - 5f, h - 5f, 195f, 150f);
+                    g.DrawLine(p, x + w / 2f, y + h / 2f + 1f, x + w / 2f + 4.8f, y + h / 2f - 4.4f);
+                    using (SolidBrush db = new SolidBrush(c)) g.FillEllipse(db, x + w / 2f - 1.8f, y + h / 2f - 0.8f, 3.6f, 3.6f);
                 }
                 else if (key == "refresh")
                 {

@@ -101,9 +101,141 @@ namespace PeripheralBattery
         public string RemoteIndexUrl = "";
         public int AttemptCooldownSeconds = 20;
 
+        // 在线插件市场：默认从官网 / Gitee 的 plugins-repo 索引同步，成功后写入本地缓存；离线时回退随包离线仓库。
+        public const string OfficialMarketIndexUrl = "https://20200505-1.github.io/zhangwai/plugins-repo/plugins-index.json";
+        public const string OfficialMarketMirrorUrl = "https://gitee.com/MrZhaoik/zhangwai/raw/main/docs/plugins-repo/plugins-index.json";
+        private const int MarketRefreshMinutes = 10;
+        private readonly object _marketSync = new object();
+        private List<ZwPluginEntry> _remoteMarketEntries;
+        private string _remoteMarketSourceUrl = "";
+        private Uri _remoteMarketBaseUri;
+        private DateTime _remoteMarketFetchedUtc = DateTime.MinValue;
+        private bool _remoteMarketFetching;
+        private bool _marketCacheLoaded;
+
         public static string RepoDir { get { return Path.Combine(AppPaths.ExeDir, "plugins-repo"); } }
         public static string PluginsDir { get { return Path.Combine(AppPaths.ExeDir, "plugins"); } }
         public static string LocalIndexPath { get { return Path.Combine(RepoDir, "plugins-index.json"); } }
+        private static string MarketCachePath { get { return Path.Combine(AppPaths.DataDir, "plugin-market-cache.json"); } }
+        private static string MarketCacheSourcePath { get { return Path.Combine(AppPaths.DataDir, "plugin-market-source.txt"); } }
+
+        /// <summary>当前插件市场索引来源标签（用于设置页展示）：在线索引 / 正在同步在线索引 / 随包离线仓库。</summary>
+        public string MarketSourceLabel
+        {
+            get
+            {
+                lock (_marketSync)
+                {
+                    EnsureMarketCacheLoadedLocked();
+                    if (_remoteMarketEntries != null && _remoteMarketEntries.Count > 0) return "在线索引";
+                    if (_remoteMarketFetching) return "正在同步在线索引";
+                    return "随包离线仓库";
+                }
+            }
+        }
+
+        private string[] GetRemoteIndexCandidates()
+        {
+            string custom = SafeStr(RemoteIndexUrl);
+            if (custom.Length > 0) return new string[] { custom };
+            return new string[] { OfficialMarketIndexUrl, OfficialMarketMirrorUrl };
+        }
+
+        private void EnsureMarketCacheLoadedLocked()
+        {
+            if (_marketCacheLoaded) return;
+            _marketCacheLoaded = true;
+            try
+            {
+                if (!File.Exists(MarketCachePath)) return;
+                string json = File.ReadAllText(MarketCachePath, Encoding.UTF8);
+                ZwPluginIndex idx = NewSerializer().Deserialize<ZwPluginIndex>(json);
+                if (idx == null || idx.plugins == null || idx.plugins.Count == 0) return;
+                string source = "";
+                try { if (File.Exists(MarketCacheSourcePath)) source = File.ReadAllText(MarketCacheSourcePath, Encoding.UTF8).Trim(); } catch { }
+                Uri baseUri = null;
+                if (source.Length > 0) { try { baseUri = new Uri(source); } catch { } }
+                if (baseUri == null) return;
+                _remoteMarketEntries = idx.plugins;
+                _remoteMarketSourceUrl = source;
+                _remoteMarketBaseUri = baseUri;
+                _remoteMarketFetchedUtc = File.GetLastWriteTimeUtc(MarketCachePath);
+            }
+            catch (Exception ex) { Log("读取在线插件市场缓存失败: " + ex.Message); }
+        }
+
+        /// <summary>后台刷新在线插件索引（不阻塞 UI）；force=true 立即刷新，否则 10 分钟内复用已同步结果。</summary>
+        public void RefreshMarketIndexAsync(bool force)
+        {
+            lock (_marketSync)
+            {
+                EnsureMarketCacheLoadedLocked();
+                if (_remoteMarketFetching) return;
+                bool stale = _remoteMarketEntries == null || _remoteMarketEntries.Count == 0
+                    || (DateTime.UtcNow - _remoteMarketFetchedUtc).TotalMinutes >= MarketRefreshMinutes;
+                if (!force && !stale) return;
+                _remoteMarketFetching = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { FetchRemoteMarketAndStore(); }
+                catch (Exception ex) { Log("在线插件市场同步异常: " + ex.Message); }
+                finally { lock (_marketSync) { _remoteMarketFetching = false; } }
+            });
+        }
+
+        private bool FetchRemoteMarketAndStore()
+        {
+            string[] urls = GetRemoteIndexCandidates();
+            for (int i = 0; i < urls.Length; i++)
+            {
+                string url = urls[i];
+                try
+                {
+                    string json = DownloadString(url, 9000);
+                    ZwPluginIndex idx = NewSerializer().Deserialize<ZwPluginIndex>(json);
+                    if (idx == null || idx.plugins == null || idx.plugins.Count == 0)
+                    {
+                        Log("在线插件索引为空: " + url);
+                        continue;
+                    }
+                    Uri baseUri = new Uri(url);
+                    lock (_marketSync)
+                    {
+                        _remoteMarketEntries = idx.plugins;
+                        _remoteMarketSourceUrl = url;
+                        _remoteMarketBaseUri = baseUri;
+                        _remoteMarketFetchedUtc = DateTime.UtcNow;
+                    }
+                    try
+                    {
+                        Directory.CreateDirectory(AppPaths.DataDir);
+                        File.WriteAllText(MarketCachePath, json, new UTF8Encoding(false));
+                        File.WriteAllText(MarketCacheSourcePath, url, new UTF8Encoding(false));
+                    }
+                    catch (Exception ex) { Log("写入在线插件市场缓存失败: " + ex.Message); }
+                    Log("在线插件索引已同步: " + url + " (" + idx.plugins.Count + " 个插件)");
+                    return true;
+                }
+                catch (Exception ex) { Log("在线插件索引不可用（" + url + "）: " + ex.Message); }
+            }
+            return false;
+        }
+
+        private List<ZwPluginEntry> HaveRemoteMarketSnapshot(out string sourceUrl, out Uri baseUri)
+        {
+            lock (_marketSync)
+            {
+                EnsureMarketCacheLoadedLocked();
+                if (_remoteMarketEntries == null || _remoteMarketEntries.Count == 0 || _remoteMarketBaseUri == null)
+                {
+                    sourceUrl = ""; baseUri = null; return null;
+                }
+                sourceUrl = _remoteMarketSourceUrl;
+                baseUri = _remoteMarketBaseUri;
+                return new List<ZwPluginEntry>(_remoteMarketEntries);
+            }
+        }
 
         public static string GetPluginDir(string id)
         {
@@ -169,6 +301,8 @@ namespace PeripheralBattery
                 }
                 catch (Exception ex) { Log("迁移旧 jbl-flip6 后自动安装 jbl-portable 异常: " + ex.Message); }
             }
+            // 启动后后台同步在线插件市场索引（不阻塞启动；失败自动保留本地缓存/随包离线仓库）
+            RefreshMarketIndexAsync(false);
         }
 
         /// <summary>v18.66：删除旧型号插件目录 jbl-flip6，由 jbl-portable 品牌插件接管。</summary>
@@ -569,6 +703,21 @@ namespace PeripheralBattery
                 {
                     if (index[i] != null && string.Equals(SafeStr(index[i].id), id, StringComparison.OrdinalIgnoreCase)) { entry = index[i]; break; }
                 }
+                if (entry == null && repoDir == null)
+                {
+                    // 在线索引暂未收录但随包仓库有（例如离线新增插件），回退本地仓库安装
+                    List<ZwPluginEntry> localList = ReadLocalIndexEntries();
+                    for (int i = 0; i < localList.Count; i++)
+                    {
+                        if (localList[i] != null && string.Equals(SafeStr(localList[i].id), id, StringComparison.OrdinalIgnoreCase))
+                        {
+                            entry = localList[i];
+                            repoDir = RepoDir;
+                            indexBase = null;
+                            break;
+                        }
+                    }
+                }
                 if (entry == null) { res.Message = "插件索引中没有 " + id; return res; }
 
                 string err;
@@ -628,9 +777,8 @@ namespace PeripheralBattery
         {
             try
             {
-                string rdir, rerr;
-                Uri rbase;
-                List<ZwPluginEntry> ridx = LoadIndex(out rdir, out rbase, out rerr);
+                // 升级检查只读内存/磁盘缓存与随包仓库，绝不在启动线程上同步联网
+                List<ZwPluginEntry> ridx = GetMarketEntriesForLookupNoNetwork();
                 if (ridx == null) return false;
                 string installed = GetInstalledVersion(id);
                 for (int i = 0; i < ridx.Count; i++)
@@ -646,46 +794,77 @@ namespace PeripheralBattery
             return false;
         }
 
-        /// <summary>读取索引：优先远程（RemoteIndexUrl 非空时），失败回退随包 plugins-repo。</summary>
+        private List<ZwPluginEntry> ReadLocalIndexEntries()
+        {
+            List<ZwPluginEntry> list = new List<ZwPluginEntry>();
+            try
+            {
+                if (!File.Exists(LocalIndexPath)) return list;
+                string json = File.ReadAllText(LocalIndexPath, Encoding.UTF8);
+                ZwPluginIndex idx = NewSerializer().Deserialize<ZwPluginIndex>(json);
+                if (idx != null && idx.plugins != null) list.AddRange(idx.plugins);
+            }
+            catch (Exception ex) { Log("读取随包插件索引失败: " + ex.Message); }
+            return list;
+        }
+
+        private List<ZwPluginEntry> CombineMarketRepoEntries()
+        {
+            string rsrc; Uri rbase;
+            List<ZwPluginEntry> remote = HaveRemoteMarketSnapshot(out rsrc, out rbase);
+            List<ZwPluginEntry> local = ReadLocalIndexEntries();
+            if (remote == null || remote.Count == 0) return local;
+            List<ZwPluginEntry> merged = new List<ZwPluginEntry>(remote.Count + local.Count);
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < remote.Count; i++)
+            {
+                if (remote[i] == null) continue;
+                string id = SafeStr(remote[i].id);
+                if (id.Length == 0 || !seen.Add(id)) continue;
+                merged.Add(remote[i]);
+            }
+            // 随包仓库兜底补充远程索引里暂时缺失的插件（例如离线刚新增、尚未同步的条目）
+            for (int i = 0; i < local.Count; i++)
+            {
+                if (local[i] == null) continue;
+                string id = SafeStr(local[i].id);
+                if (id.Length == 0 || !seen.Add(id)) continue;
+                merged.Add(local[i]);
+            }
+            return merged;
+        }
+
+        private List<ZwPluginEntry> GetMarketEntriesForLookupNoNetwork()
+        {
+            return CombineMarketRepoEntries();
+        }
+
+        /// <summary>读取索引：优先使用已同步的在线插件索引（缓存/内存，不在 UI 或启动链路阻塞联网），不可用时回退随包 plugins-repo。</summary>
         private List<ZwPluginEntry> LoadIndex(out string repoDir, out Uri baseUri, out string error)
         {
             repoDir = RepoDir;
             baseUri = null;
             error = "";
-            string remote = SafeStr(RemoteIndexUrl);
-            if (remote.Length > 0)
+            string source;
+            Uri remoteBase;
+            List<ZwPluginEntry> remote = HaveRemoteMarketSnapshot(out source, out remoteBase);
+            if (remote == null && SafeStr(RemoteIndexUrl).Length > 0)
             {
-                try
-                {
-                    Uri idxUri = new Uri(remote);
-                    string json = DownloadString(remote, 12000);
-                    ZwPluginIndex remoteIdx = NewSerializer().Deserialize<ZwPluginIndex>(json);
-                    if (remoteIdx != null && remoteIdx.plugins != null && remoteIdx.plugins.Count > 0)
-                    {
-                        repoDir = null;
-                        baseUri = idxUri;
-                        return remoteIdx.plugins;
-                    }
-                    Log("远程插件索引为空，回退到随包插件仓库");
-                }
-                catch (Exception ex)
-                {
-                    Log("远程插件索引不可用，回退到随包插件仓库: " + ex.Message);
-                }
+                // 显式配置了自定义远程索引时，首次安装允许同步拉取一次（保持旧行为）
+                try { FetchRemoteMarketAndStore(); } catch { }
+                remote = HaveRemoteMarketSnapshot(out source, out remoteBase);
             }
-            try
+            if (remote != null && remote.Count > 0 && remoteBase != null)
             {
-                if (!File.Exists(LocalIndexPath)) { error = "未找到插件仓库：" + LocalIndexPath; return null; }
-                string json = File.ReadAllText(LocalIndexPath, Encoding.UTF8);
-                ZwPluginIndex idx = NewSerializer().Deserialize<ZwPluginIndex>(json);
-                if (idx == null || idx.plugins == null) { error = "插件索引格式无效"; return null; }
-                return idx.plugins;
+                repoDir = null;
+                baseUri = remoteBase;
+                return remote;
             }
-            catch (Exception ex)
-            {
-                error = "读取插件索引失败：" + ex.Message;
-                return null;
-            }
+            List<ZwPluginEntry> localList = ReadLocalIndexEntries();
+            if (localList.Count > 0) return localList;
+            if (!File.Exists(LocalIndexPath)) { error = "未找到插件仓库：" + LocalIndexPath; return null; }
+            error = "插件索引格式无效";
+            return null;
         }
 
         private static string DownloadString(string url, int timeoutMs)
@@ -694,7 +873,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.6";
+            req.UserAgent = "ZhangwaiHub/1.0.7";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -708,7 +887,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.6";
+            req.UserAgent = "ZhangwaiHub/1.0.7";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -1094,29 +1273,23 @@ namespace PeripheralBattery
             return e;
         }
 
-        /// <summary>v18.63：插件市场列表（随包/本地仓库索引 + 已安装插件），已安装的排在前面；仅读本地文件，不联网阻塞界面。</summary>
+        /// <summary>v18.63：插件市场列表（在线索引 + 随包仓库索引 + 已安装插件），已安装的排在前面；后台刷新，不阻塞界面。</summary>
         public List<ZwPluginEntry> ListMarketEntries()
         {
+            RefreshMarketIndexAsync(false);
             List<ZwPluginEntry> repoList = new List<ZwPluginEntry>();
             Dictionary<string, ZwPluginEntry> repoById = new Dictionary<string, ZwPluginEntry>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                if (File.Exists(LocalIndexPath))
+                List<ZwPluginEntry> combined = CombineMarketRepoEntries();
+                for (int i = 0; i < combined.Count; i++)
                 {
-                    string json = File.ReadAllText(LocalIndexPath, Encoding.UTF8);
-                    ZwPluginIndex idx = NewSerializer().Deserialize<ZwPluginIndex>(json);
-                    if (idx != null && idx.plugins != null)
-                    {
-                        for (int i = 0; i < idx.plugins.Count; i++)
-                        {
-                            ZwPluginEntry e = idx.plugins[i];
-                            if (e == null) continue;
-                            string id = SafeStr(e.id);
-                            if (id.Length == 0 || repoById.ContainsKey(id)) continue;
-                            repoById[id] = e;
-                            repoList.Add(e);
-                        }
-                    }
+                    ZwPluginEntry e = combined[i];
+                    if (e == null) continue;
+                    string id = SafeStr(e.id);
+                    if (id.Length == 0 || repoById.ContainsKey(id)) continue;
+                    repoById[id] = e;
+                    repoList.Add(e);
                 }
             }
             catch (Exception ex) { Log("读取插件市场索引失败: " + ex.Message); }

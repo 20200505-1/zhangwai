@@ -1,0 +1,36 @@
+{
+  "id": "hecate-brand",
+  "name": "HECATE 设备资料与驱动说明插件",
+  "version": "1.0.0",
+  "vendor": "掌外 ZhangwaiHub",
+  "description": "HECATE（漫步者电竞）全系列设备资料插件：整理 HECATE 1.2.2 官方 Windows 客户端中的 34 条设备配置，覆盖耳机 27 款、音响 2 款、鼠标 5 款；按 VID:PID 或型号名自动识别，展示 2.4G / 有线 / 蓝牙连接、THX / 7.1 / EQ / 降噪、灯效模式、鼠标 DPI 与传感器、固件升级及接收器配对等官方能力声明，并检测本机 HECATE 官方客户端与驱动说明。插件不内置官方驱动安装包，不静默安装驱动，不发送控制命令。",
+  "devices": [
+    "hecate.headset",
+    "hecate.speaker",
+    "hecate.mouse",
+    "hecate.any"
+  ],
+  "keywords": [
+    "hecate",
+    "猎刃",
+    "35bb",
+    "g2 pro",
+    "g2pro",
+    "g4 pro",
+    "g5 max",
+    "g3 max",
+    "g5m",
+    "g3m",
+    "g2m",
+    "gx03",
+    "gx05",
+    "gx07",
+    "g1500",
+    "g2000",
+    "v3 max",
+    "v5 max",
+    "gm500"
+  ],
+  "assembly": "HecatePlugin.dll",
+  "entryType": "PeripheralBattery.HecatePluginEntry"
+}

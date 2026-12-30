@@ -67,6 +67,7 @@ namespace PeripheralBattery
         private RectangleF _closeBtn;
         private RectangleF _refreshBtn;
         private RectangleF _settingsBtn;
+        private RectangleF _speedBtn;
         private RectangleF _cardsViewport;
         private RectangleF _settingsRect;
         private RectangleF _prefsHeader;
@@ -126,6 +127,7 @@ namespace PeripheralBattery
         public Action TestAlertRequested;
         public Action OpenDataFolderRequested;
         public Action SettingsRequested;
+        public Action SpeedTestRequested;
         // v18.5 全局设备适配：主界面不再硬编码具体设备型号，是否显示「设备设置」入口与打开哪个页面
         // 统一由设备页面注册表提供，新增外设时自动获得卡片入口、点击跳转和全局展开/收起动画。
         public Func<DeviceState, bool> CanControlDevice;
@@ -191,6 +193,7 @@ namespace PeripheralBattery
             _closeBtn = new RectangleF(DesignW - 46f, 20f, 30f, 30f);
             _settingsBtn = new RectangleF(DesignW - 30f - 36f, 76f, 36f, 36f);
             _refreshBtn = new RectangleF(_settingsBtn.X - 10f - 122f, 76f, 122f, 36f);
+            _speedBtn = new RectangleF(326f, 22f, 108f, 32f);
         }
 
         private float ListContentHeight()
@@ -904,6 +907,7 @@ namespace PeripheralBattery
             if (_minBtn.Contains(pt)) return "min";
             if (_settingsBtn.Contains(pt)) return "settings";
             if (_refreshBtn.Contains(pt)) return "refresh";
+            if (_speedBtn.Contains(pt)) return "speedtest";
             if (_prefsHeader.Contains(pt)) return "prefstoggle";
             if (_toggleRow0.Contains(pt)) return "toggle0";
             if (_toggleRow1.Contains(pt)) return "toggle1";
@@ -1057,6 +1061,7 @@ namespace PeripheralBattery
             if (pressed == "close") { Hide(); return; }
             if (pressed == "min") { WindowState = FormWindowState.Minimized; return; }
             if (pressed == "settings") { _pressedKey = ""; if (SettingsRequested != null) SettingsRequested(); return; }
+            if (pressed == "speedtest") { _pressedKey = ""; if (SpeedTestRequested != null) SpeedTestRequested(); return; }
             if (pressed == "refresh")
             {
                 _state.TriggerRefresh();
@@ -1434,6 +1439,24 @@ namespace PeripheralBattery
                 g.DrawString("掌外 ZhangwaiHub", _fAppTitle, tb, new PointF(80f, 16f));
             using (SolidBrush sb = new SolidBrush(Color.FromArgb(255, 51, 65, 85)))
                 g.DrawString("实时电量 · 低电量提醒 · 多品牌兼容", _fAppSub, sb, new PointF(81f, 40f));
+
+            // 网络测速入口（标题栏胶囊按钮）
+            bool spHover = _hoverKey == "speedtest" || _pressedKey == "speedtest";
+            GlassUi.DrawGlassButton(g, _speedBtn, "", _fButton, spHover, _pressedKey == "speedtest", false, false, true);
+            RectangleF spIcon = new RectangleF(_speedBtn.X + 12f, _speedBtn.Y + 8.5f, 15f, 15f);
+            using (Pen sp = new Pen(Color.FromArgb(255, GlassUi.Current.PrimaryDeep), 1.6f))
+            {
+                sp.StartCap = LineCap.Round; sp.EndCap = LineCap.Round;
+                g.DrawArc(sp, spIcon.X, spIcon.Y + 1f, spIcon.Width, spIcon.Height, 195f, 150f);
+                g.DrawLine(sp, spIcon.X + 7.5f, spIcon.Y + 8.5f, spIcon.X + 11f, spIcon.Y + 5f);
+            }
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, GlassUi.Current.PrimaryDeep)))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                g.DrawString("网络测速", _fButtonSm, tb, new RectangleF(_speedBtn.X + 32f, _speedBtn.Y, _speedBtn.Width - 36f, _speedBtn.Height), sf);
+            }
 
             // 窗口按钮（最小化 / 关闭）
             DrawWindowButton(g, _minBtn, false);

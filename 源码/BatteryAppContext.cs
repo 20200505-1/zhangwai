@@ -22,6 +22,7 @@ namespace PeripheralBattery
         private Timer _cleanTimer;
                 private LowBatteryPopup _popup;
         private ConnectPopup _connectPopup;
+        private NetSpeedForm _netSpeedForm;
         private BluetoothMonitor _btMonitor;
         // v18.5：全局页面宿主 + 设备页面注册表——不再为每种设备硬编码表单字段，
         // 以后新增外设只需在 RegisterDevicePages() 里注册一条记录即可自动适配布局与展开动画。
@@ -137,6 +138,7 @@ namespace PeripheralBattery
             _main.OpenDeviceSettingsRequested = delegate(DeviceState d) { OpenDeviceSettings(d, 0); };
             _main.OpenDeviceInfoRequested = delegate(DeviceState d) { OpenDeviceInfo(d); };
             _main.SettingsRequested = delegate { OpenSettings(); };
+            _main.SpeedTestRequested = delegate { OpenNetSpeed(); };
 
             _menu = BuildMenu();
 
@@ -1189,6 +1191,29 @@ namespace PeripheralBattery
             catch { }
         }
 
+        private void OpenNetSpeed()
+        {
+            try
+            {
+                if (_netSpeedForm != null && !_netSpeedForm.IsDisposed)
+                {
+                    if (_netSpeedForm.WindowState == FormWindowState.Minimized) _netSpeedForm.WindowState = FormWindowState.Normal;
+                    _netSpeedForm.Show();
+                    _netSpeedForm.Activate();
+                    _netSpeedForm.BringToFront();
+                    return;
+                }
+                _netSpeedForm = new NetSpeedForm();
+                _netSpeedForm.FormClosed += delegate { _netSpeedForm = null; };
+                _netSpeedForm.Show();
+                _netSpeedForm.Activate();
+            }
+            catch (Exception ex)
+            {
+                try { _state.Log("open net speed failed: " + ex.Message); } catch { }
+            }
+        }
+
         private GlassContextMenu BuildMenu()
         {
             GlassContextMenu menu = new GlassContextMenu(_state);
@@ -1202,6 +1227,7 @@ namespace PeripheralBattery
             menu.StripVisibleChanged = delegate(bool show) { try { _strip.SetVisibleForConfig(show); } catch { } };
             menu.ExitRequested = delegate { ExitApp(); };
             menu.OpenSettingsRequested = delegate { try { OpenSettings(); } catch { } };
+            menu.OpenSpeedTestRequested = delegate { try { OpenNetSpeed(); } catch { } };
             return menu;
         }
 

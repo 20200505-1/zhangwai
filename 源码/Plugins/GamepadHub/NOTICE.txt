@@ -1,0 +1,58 @@
+gamepad-hub 插件第三方资料与数据来源声明
+========================================
+
+本插件为掌外 ZhangwaiHub 的游戏手柄 / 游戏外设驱动与信息插件，不包含任何驱动安装程序，
+不静默安装驱动，也不发送设备控制命令；仅提供品牌型号资料、官方 / 第三方入口链接与联网检索入口。
+
+数据与资料整理自以下公开来源（2026-12-30 整理）：
+
+1. 驱动之家（mydrivers.com）游戏手柄驱动分类与各品牌型号页
+   https://drivers.mydrivers.com/s-32-0/h0-0-0-0-0-1-1.htm
+   包括：BETOP 北通、FLYDIGI 飞智、GameSir 盖世小鸡、8BitDo 八位堂、PXN 莱仕达、
+   Machenike 机械师、Razer 雷蛇、Logitech 罗技、Microsoft 微软、SONY 索尼、Nintendo 任天堂、
+   ASUS 华硕、RAPOO 雷柏、A4Tech 双飞燕等品牌的驱动 / 固件条目名称、版本、发布日期、文件大小与链接。
+   驱动条目版权归各发布厂商所有；本插件仅记录型号名称、版本信息与链接，不下载、不分发安装包。
+
+2. 各品牌官方支持页面（仅记录入口链接，不下发驱动）：
+   - BETOP 北通：https://www.betop-cn.com/#/down
+   - FLYDIGI 飞智：https://www.flydigi.com/download?lang=zh
+   - GameSir 盖世小鸡：https://www24.xiaoji.com/support
+   - 8BitDo 八位堂：https://app.8bitdo.cn/Ultimate-Software-V2/
+   - PXN 莱仕达：https://www.e-pxn.com.cn/support/downloadCenter 与 http://old.e-pxn.com.cn/view-channel-cid-14.html
+   - Machenike 机械师：https://www.machenike.com/
+   - Razer 雷蛇：https://www.razer.com/cn-zh/support
+   - Logitech 罗技：https://support.logi.com/
+   - Microsoft Xbox：https://support.xbox.com/zh-CN/
+   - SONY PlayStation：https://www.playstation.com/zh-hans-cn/support/
+   - Nintendo 任天堂：https://www.nintendo.com.hk/
+   - ASUS ROG：https://rog.asus.com/cn/support/
+   - RAPOO 雷柏：https://www.rapoo.cn/downloadcenter
+   - SteelSeries 赛睿：https://support.steelseries.com/
+   - Thrustmaster 图马思特：https://support.thrustmaster.com/zh/
+   - A4Tech 双飞燕 / 血手幽灵：https://www.bloody.cn/Download.php
+
+3. 致动（ZD）官网与网页驱动 HUB：
+   - 网页驱动 HUB：https://hub.zd2015.com/
+   - 安卓 / PC 软件下载：https://www.zd2015.com/qudong
+   - 说明书下载中心：https://www.zd2015.com/page81
+   型号名称（超级传奇卓越、终极传奇、DS4 改装替换主板、经典方程 Ultra CE40U、经典传奇 J30 / J30U、
+   传奇卓越 L、传奇 L 先锋版、O+卓越、O+先锋版、O 炫光 / 马卡龙、O 霍尔版、O 有线版、O lite、影翼 Y / Pro、
+   荷光者-经典传奇等）与网页驱动支持说明整理自致动官网公开页面与说明书 PDF。
+   注：hub.zd2015.com 首页列出的支持型号为 Ultimate Legend、Super Legend Excellence、DS4 替换板；
+   具体支持列表以致动官方页面实时显示为准。
+
+4. ASUS ROG Centurion 7.1 游戏耳机安装包（用户附件 D:\\下载\\HSROGCenturionEJQDv1117.exe）解析：
+   - 文件名：HSROGCenturionEJQDv1117.exe（PE 原始文件名 ROG71_Setup_1.1.17.exe，大小 118,130,512 字节）
+   - SHA-256：E15A7E81F6AA5EDA6E1F79A9A11D8DECD4A805505FDB7E22B14ECD1B3E683B1D
+   - 产品信息：ASUS ROG 7.1 AUDIO DEVICE / ASUSTeKcomputer.Inc / 1.1.17
+   - INF 解析：Class=MEDIA，Provider=A-Volute，CatalogFile=nhAsusROG71.cat，DriverVer=11/24/2016,8.12.12.254，
+     设备描述 ASUS ROG 7.1，硬件 ID：USB\\VID_0B05&PID_1815&MI_00，
+     安装 A-Volute Nahimic Virtual Home Theater sAPO（nhAsusROG71apo.dll）。
+   - 说明：该附件是 ASUS ROG Centurion 7.1 游戏耳机的音频驱动 / 音效安装包，不是游戏手柄驱动。
+     本插件仅记录其解析信息并在界面提供定位本机安装包与官方支持入口，不自动运行安装包。
+
+5. 联网检索：
+   「驱动与信息」窗口的联网检索优先请求 360 搜索公开结果页（https://www.so.com/s?q=...），
+   失败时回退必应 RSS 搜索接口（https://www.bing.com/search?format=rss&q=...）获取公开结果，
+   结果标题、链接与摘要由搜索引擎返回，本插件不保证第三方内容的实时性、完整性或安全性；
+   请在官方页面核对型号与系统版本后再下载、安装。本插件不缓存、不统计、不上传任何用户设备信息。

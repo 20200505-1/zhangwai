@@ -773,7 +773,7 @@ namespace PeripheralBattery
             int installed = 0;
             for (int i = 0; i < _pluginRows.Count; i++)
                 if (_pluginRows[i].Installed) installed++;
-            return "共 " + _pluginRows.Count + " 个插件 · 已安装 " + installed + " 个";
+            return "共 " + _pluginRows.Count + " 个插件 · 已安装 " + installed + " 个 · " + PluginManager.Shared.MarketSourceLabel;
         }
 
         private void SetPluginStatus(string msg)
@@ -2302,7 +2302,7 @@ namespace PeripheralBattery
                 staleIds.Add(key);
             }
             if (staleIds != null) for (int i = 0; i < staleIds.Count; i++) _pluginVisuals.Remove(staleIds[i]);
-            _pluginSig = sig;
+            _pluginSig = sig + "|" + PluginManager.Shared.MarketSourceLabel;
             LayoutControls();
             if (invalidate) Invalidate();
         }
@@ -2549,7 +2549,7 @@ namespace PeripheralBattery
             RectangleF card = _cardPlugins;
             if (card.Height <= 0f) return;
             GlassUi.DrawGlassPanel(g, card, 20f, 190, 146, Color.White, true, 58, 7f);
-            DrawCardHeader(g, card, "插件市场", "西伯利亚按型号匹配驱动；小度需手动安装；已安装插件可启动或删除", false);
+            DrawCardHeader(g, card, "插件市场", "在线同步最新品牌插件，离线自动回退随包仓库；已安装可启动或删除", false);
 
             using (SolidBrush sb = new SolidBrush(Muted))
                 g.DrawString(PluginSummaryText(), _fHint, sb, new PointF(card.X + 22f, card.Y + 42f));

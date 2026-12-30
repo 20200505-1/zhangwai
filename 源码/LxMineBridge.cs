@@ -113,7 +113,7 @@ namespace PeripheralBattery
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/lxlia-sync/announce");
                 req.Method = "POST";
                 req.ContentType = "application/json; charset=utf-8";
-                req.UserAgent = "ZhangwaiHub/1.0.6";
+                req.UserAgent = "ZhangwaiHub/1.0.7";
                 req.Timeout = 450;
                 req.ReadWriteTimeout = 450;
                 req.KeepAlive = false;
