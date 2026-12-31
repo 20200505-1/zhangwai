@@ -1,3 +1,6 @@
+v1.0.10 补充（测速历史）：新增源码\SpeedTestHistory.cs 与 NetSpeedForm.cs 测速历史面板，复用自研 SpeedTestSecurity 的
+AES-256-CBC + HMAC-SHA256 本机加密存储（密钥由 Windows DPAPI 当前用户保护），未引入新的第三方代码。
+
 v18.38.0 补充（AirPods 控制引擎独立成插件）：掌外自研 Rust 直连引擎 zw-airpods-engine.exe（v1.1.0，源码位于 源码\AirPodsEngine）
 不再随基础包放在 掌外\AirPodsEngine，而是作为独立插件包 plugins-repo\apple-airpods-1.1.0.zip 分发，安装后位于
 plugins\apple-airpods\；插件包内附带本声明所涉的 LICENSE-Gumko-MIT.txt、LICENSE-usbip-win2.txt 与 NOTICE.txt。

@@ -54,16 +54,17 @@ namespace PeripheralBattery
     }
 
     /// <summary>
-    /// 掌外自研网络测速引擎（纯 C#，无第三方库、无外部进程），接入中国信通院「全球网测」官方节点：
-    ///   · 选点：控制接口强制 HTTPS + TLS 1.2+ 证书校验与 HMAC-SHA256 请求签名；官方 getIpLocSP.php 识别出口，
-    ///           mobilematch_many.php 获取推荐节点；候选按归属分档 → TCP 探测 → 前 6 个候选 HTTP HEAD 首包测速，
-    ///           同档内按「首包均值 + 0.35×抖动」选最优节点；也支持手动指定官方节点；
-    ///   · 延迟：对节点做 1 次预热 + 8 次 HTTP HEAD 首包采样（TTFB），统计最小/平均/抖动/失败率；
-    ///   · 下行：8 路并发连接官方 1G 测速文件，2s 预热后 8s 稳态窗口，250ms 采样 + 1s 滑动窗口；
-    ///   · 上行：4 路并发 multipart 流式上传（随机数据、不落盘），同样 2s 预热 + 8s 稳态窗口；
-    ///   · 安全：会话标识随机生成并以 AES-256 + HMAC 加密落盘；请求附时间戳/Nonce/HMAC 签名；不上报任何设备信息。
+    /// 掌外自研网络测速引擎（纯 C#，无第三方库、无外部进程），节点源独立实现：
+    ///   · 首选：中国信通院「全球网测」官方节点（控制接口 HTTPS + HMAC 签名；官方匹配/内置节点表、
+    ///           归属分档 → TCP 探测 → 前 6 候选 HTTP HEAD 首包测速）；
+    ///   · 备选：官方节点不可用时自动切换到测速网（SpeedTest.cn）多节点（AES 加密节点接口 → /hello 延迟探测
+    ///           → 4 候选 1 秒下载预筛 → 按吞吐 / 延迟综合选优 → 首选异常自动切换备选）；
+    ///   · 延迟：1 次预热 + 8 次 HTTP 首包采样（TTFB），统计最小/平均/抖动/失败率；
+    ///   · 下行：8 路并发，2s 预热 + 8s 稳态窗口，250ms 采样 + 1s 滑动窗口；
+    ///   · 上行：4 路并发流式上传（随机数据、不落盘），同样 2s 预热 + 8s 稳态窗口；
+    ///   · 安全：信通院会话为随机标识 + AES-256/HMAC 缓存；测速网节点地址仅允许测速网域名或公网 IP；不上报设备信息。
     /// </summary>
-    public sealed class NetworkSpeedTestEngine
+    public sealed partial class NetworkSpeedTestEngine
     {
         public const string ServerName = CaictNodeCatalog.OfficialLabel;
         private const int DownloadConnections = 8;
@@ -100,6 +101,8 @@ namespace PeripheralBattery
             _phaseStop = true;
             Transfer tr = _currentTransfer;
             if (tr != null) { try { tr.Shutdown(); } catch { } }
+            HttpTransfer htr = _currentHttpTransfer;
+            if (htr != null) { try { htr.Shutdown(); } catch { } }
         }
 
         private static string Md5Hex(string s)
@@ -200,15 +203,16 @@ namespace PeripheralBattery
             _nodeLatency = node.PingMs;
         }
 
-        /// <summary>执行一次完整测速；pref 为空或自动模式时自动优选官方节点；被取消时返回 null。</summary>
+        /// <summary>执行一次完整测速；pref 为空或自动模式时优先优选官方节点，官方不可用时自动切换测速网多节点；被取消时返回 null。</summary>
         public SpeedTestResult Run(CaictNodePreference pref, Action<SpeedTestSnapshot> onProgress)
         {
             return Run(pref, null, onProgress);
         }
 
         /// <summary>
-        /// 执行一次完整测速。auto 模式下若 cachedSelection 是 90 秒内刚探测过的结果，直接复用，
-        /// 避免短时间重复对官方节点批量建连；会话被拒时仍会按顺序尝试下一个候选节点。
+        /// 执行一次完整测速。自动模式优先使用信通院官方节点；官方节点不可用时自动切换到
+        /// 测速网多节点（AES 加密节点接口 → 延迟探测 → 短时下载预筛 → 吞吐与延迟综合选优）。
+        /// auto 模式下若 cachedSelection 是 90 秒内刚探测过的结果则直接复用。
         /// </summary>
         public SpeedTestResult Run(CaictNodePreference pref, CaictNodeSelection cachedSelection, Action<SpeedTestSnapshot> onProgress)
         {
@@ -223,6 +227,46 @@ namespace PeripheralBattery
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288; }
             catch { try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { } }
 
+            bool manual = pref != null && pref.IsManual;
+            CaictNodePreference autoPref = pref != null ? pref : new CaictNodePreference();
+            if (manual)
+            {
+                if (pref.IsSpeedTestCn) return RunSpeedTestCn(pref, null, onProgress);
+                return RunCaict(pref, null, onProgress);
+            }
+
+            if (cachedSelection != null && SpeedTestCnCatalog.IsSpeedTestCnSelection(cachedSelection))
+            {
+                double age = (DateTime.Now - cachedSelection.ProbedAt).TotalSeconds;
+                if (age >= -5 && age <= 90)
+                    return RunSpeedTestCn(autoPref, cachedSelection, onProgress);
+            }
+
+            CaictNodeSelection caictCached = cachedSelection;
+            if (caictCached != null && SpeedTestCnCatalog.IsSpeedTestCnSelection(caictCached)) caictCached = null;
+            try
+            {
+                return RunCaict(autoPref, caictCached, onProgress);
+            }
+            catch (Exception ex)
+            {
+                if (_cancel) return null;
+                // 掌外独立回退链：信通院官方不可用时切换测速网多节点；不调用任何外部程序或其他软件。
+                Emit(onProgress, "selecting", "信通院官方节点暂不可用，切换到测速网多节点…", 0, 0, 0, 0, 0, 1.0);
+                try
+                {
+                    return RunSpeedTestCn(autoPref, null, onProgress);
+                }
+                catch (Exception ex2)
+                {
+                    if (_cancel) return null;
+                    throw new Exception("信通院官方节点暂不可用（" + ex.Message + "）；测速网节点也不可用（" + ex2.Message + "）");
+                }
+            }
+        }
+
+        private SpeedTestResult RunCaict(CaictNodePreference pref, CaictNodeSelection cachedSelection, Action<SpeedTestSnapshot> onProgress)
+        {
             bool manual = pref != null && pref.IsManual;
             CaictNodeSelection sel = null;
             if (!manual && cachedSelection != null && cachedSelection.Candidates != null && cachedSelection.Candidates.Count > 0)
@@ -493,7 +537,7 @@ namespace PeripheralBattery
             return "X-ZW-Ts: " + ts.ToString(CultureInfo.InvariantCulture) + "\r\n"
                 + "X-ZW-Nonce: " + nonce + "\r\n"
                 + "X-ZW-Signature: " + sig + "\r\n"
-                + "X-ZW-Client: ZhangwaiHub/1.0.9\r\n";
+                + "X-ZW-Client: ZhangwaiHub/1.0.10\r\n";
         }
 
         private static string OpenSession(CaictNode node, bool withToken, out string err)
@@ -924,10 +968,10 @@ namespace PeripheralBattery
             else if (down >= 5) video = "可观看标清视频，高清可能缓冲";
             else video = "仅适合网页浏览与文字聊天";
             string latency;
-            if (ping <= 30 && jitter <= 12) latency = "到官方节点延迟低且稳定，适合在线游戏、视频会议";
+            if (ping <= 30 && jitter <= 12) latency = "到测速节点延迟低且稳定，适合在线游戏、视频会议";
             else if (ping <= 60 && jitter <= 25) latency = "响应良好，日常游戏与视频会议可用";
-            else if (ping <= 100) latency = "到官方节点延迟略高，游戏可能感知卡顿，建议靠近路由器或用网线";
-            else latency = "到官方节点延迟偏高，建议检查本机网络或切换到更近的官方节点";
+            else if (ping <= 100) latency = "到测速节点延迟略高，游戏可能感知卡顿，建议靠近路由器或用网线";
+            else latency = "到测速节点延迟偏高，建议检查本机网络或切换到更近的测速节点";
             string uploadPart = uploadFailed ? "上传测速不可用（节点未返回数据）" :
                 (up >= 20 ? "上传可满足高清直播 / 网盘同步" : (up >= 5 ? "上传可满足日常会议与社交分享" : "上传带宽较窄，大文件上传会较慢"));
             return video + "；" + latency + "；" + uploadPart + "。";

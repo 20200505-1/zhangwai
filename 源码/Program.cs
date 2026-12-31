@@ -44,6 +44,9 @@ namespace PeripheralBattery
             int eqWaitMs = 16000;
             string eqShotPath = Path.Combine(Path.GetTempPath(), "zw_eq_shot.png");
             string aboutShotPath = null;
+            string speedShotPath = null;
+            string speedShotMainPath = null;
+            int speedShotRow = 0;
             if (args != null)
                 for (int i = 0; i < args.Length; i++)
                 {
@@ -75,7 +78,56 @@ namespace PeripheralBattery
                         eqShotPath = args[i + 1];
                     if (string.Equals(args[i], "--aboutshot", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                         aboutShotPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        speedShotPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-main", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        speedShotMainPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-row", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        int sr; if (int.TryParse(args[i + 1], out sr)) speedShotRow = Math.Max(0, sr);
+                    }
                 }
+            if (speedShotPath != null || speedShotMainPath != null)
+            {
+                // 仅用于截图验证网络测速页与测速历史面板，不加载托盘/设备轮询。
+                try { Native.SetProcessDPIAware(); } catch { }
+                Application.EnableVisualStyles();
+                using (NetSpeedForm f = new NetSpeedForm())
+                {
+                    f.Show();
+                    DateTime until = DateTime.UtcNow.AddMilliseconds(600);
+                    while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(25); }
+                    if (speedShotMainPath != null)
+                    {
+                        using (Bitmap bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(speedShotMainPath, ImageFormat.Png);
+                        }
+                    }
+                    if (speedShotPath != null)
+                    {
+                        MethodInfo open = typeof(NetSpeedForm).GetMethod("OpenHistory", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (open != null) open.Invoke(f, null);
+                        if (speedShotRow > 0)
+                        {
+                            FieldInfo sel = typeof(NetSpeedForm).GetField("_historySelected", BindingFlags.Instance | BindingFlags.NonPublic);
+                            FieldInfo page = typeof(NetSpeedForm).GetField("_historyPage", BindingFlags.Instance | BindingFlags.NonPublic);
+                            if (sel != null) sel.SetValue(f, speedShotRow);
+                            if (page != null) page.SetValue(f, speedShotRow / 6);
+                            f.Invalidate();
+                        }
+                        until = DateTime.UtcNow.AddMilliseconds(700);
+                        while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(25); }
+                        using (Bitmap bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(speedShotPath, ImageFormat.Png);
+                        }
+                    }
+                }
+                return;
+            }
             if (aboutShotPath != null)
             {
                 // v18.69.0：仅用于截图验证设置页「关于掌外」卡片，不加载托盘/设备轮询。

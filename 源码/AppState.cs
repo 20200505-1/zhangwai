@@ -3580,7 +3580,10 @@ namespace PeripheralBattery
             List<string> dups = new List<string>();
             foreach (KeyValuePair<string, DeviceState> kv in _map)
             {
-                if (!kv.Key.StartsWith("btcon:", StringComparison.Ordinal)) continue;
+                if (kv.Key == "huawei:cd26se") continue;
+                // 除蓝牙监听建的 btcon: 卡片外，兼容引擎的 hub:bt:{GUID} 卡片也可能是同一只鼠标的重复项
+                if (!kv.Key.StartsWith("btcon:", StringComparison.Ordinal)
+                    && !kv.Key.StartsWith("hub:", StringComparison.OrdinalIgnoreCase)) continue;
                 bool match = !string.IsNullOrEmpty(addr) && kv.Key.EndsWith(addr, StringComparison.OrdinalIgnoreCase);
                 if (!match && IsCd26SeName(kv.Value.Name)) match = true;
                 if (match) dups.Add(kv.Key);
@@ -4605,6 +4608,49 @@ namespace PeripheralBattery
                     bool isBluetooth = via.IndexOf("bluetooth", StringComparison.OrdinalIgnoreCase) >= 0 || via.Contains("蓝牙");
                     string keyUpper = (bd.Key ?? "").ToUpperInvariant();
                     string nameUpper = (bd.Name ?? "").ToUpperInvariant();
+                    // 华为 CD26 SE 由内置 huawei:cd26se 主卡片统一管理（2.4G 接收器 / 蓝牙双模）。
+                    // 兼容引擎会通过系统蓝牙把它报告成 "HUAWEI Mouse CD26 SE [蓝牙] ... (bt:{GUID})"，
+                    // 名字与主卡片「华为 CD26 SE 鼠标」不完全相同，且 key 不是 btcon:，以前会落到下面另建一张 hub: 卡片。
+                    // 这里直接把蓝牙读数回填到主卡片并跳过后面的通用分支，避免主界面和任务栏出现两个鼠标。
+                    if (IsCd26SeName(bd.Name) || IsCd26SeName(bd.Detail))
+                    {
+                        DeviceState cd26;
+                        bool cd26BtVia = isBluetooth || via.Contains("蓝牙");
+                        if (cd26BtVia && bd.Connected && bd.Percent >= 0 && bd.Percent <= 100
+                            && _map.TryGetValue("huawei:cd26se", out cd26))
+                        {
+                            DateTime nowCd = DateTime.UtcNow;
+                            bool liveNow = !bd.Asleep;
+                            bool cdChanged = false;
+                            if (!cd26.Connected || !cd26.HasPercent || cd26.Percent != bd.Percent
+                                || cd26.Charging != bd.Charging || cd26.Live != liveNow
+                                || cd26.Via != "蓝牙" || cd26.Source != "Windows 系统蓝牙电量"
+                                || cd26.Note != "Windows 蓝牙电量（系统设置同步）")
+                            {
+                                cd26.Via = "蓝牙";
+                                cd26.Connected = true;
+                                cd26.HasPercent = true;
+                                cd26.Percent = Math.Max(0, Math.Min(100, bd.Percent));
+                                cd26.Charging = bd.Charging;
+                                cd26.Live = liveNow;
+                                cd26.Source = "Windows 系统蓝牙电量";
+                                cd26.Note = "Windows 蓝牙电量（系统设置同步）";
+                                cdChanged = true;
+                            }
+                            if (liveNow)
+                            {
+                                cd26.UpdatedUtc = nowCd;
+                                Interlocked.Exchange(ref _cd26BtLastSeenTicks, nowCd.Ticks);
+                                _cd26BtShown = true;
+                            }
+                            if (cdChanged)
+                            {
+                                changed = true;
+                                if (!updatedBtKeys.Contains("huawei:cd26se")) updatedBtKeys.Add("huawei:cd26se");
+                            }
+                        }
+                        continue;
+                    }
                     if (isBluetooth)
                     {
                         // 蓝牙设备卡片由蓝牙连接监听统一管理，这里只把 BatteryHub 读到的电量回填到已存在的设备上；

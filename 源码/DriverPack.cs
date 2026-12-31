@@ -15,7 +15,7 @@ namespace PeripheralBattery
     {
         public string Format = "PeripheralBatteryDriverPack";
         public int FormatVersion = 1;
-        public string App = "掌外 ZhangwaiHub v1.0.9";
+        public string App = "掌外 ZhangwaiHub v1.0.10";
         public string ExportedUtc = "";
         public string SourceComputer = "";
         public List<DeviceProfile> Profiles = new List<DeviceProfile>();

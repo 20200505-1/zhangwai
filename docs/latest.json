@@ -1,28 +1,28 @@
 {
   "name": "掌外 ZhangwaiHub",
-  "version": "1.0.9",
-  "tag": "v1.0.9",
-  "publishedAt": "2026-12-30",
+  "version": "1.0.10",
+  "tag": "v1.0.10",
+  "publishedAt": "2027-01-01",
   "platform": "Windows 10/11 x64",
   "license": "GPL-3.0-only",
   "website": "https://20200505-1.github.io/zhangwai/",
   "github": "https://github.com/20200505-1/zhangwai",
   "gitee": "https://gitee.com/MrZhaoik/zhangwai",
-  "releaseNotes": "https://github.com/20200505-1/zhangwai/releases/tag/v1.0.9",
+  "releaseNotes": "https://github.com/20200505-1/zhangwai/releases/tag/v1.0.10",
   "downloads": {
-    "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.9/ZhangwaiHub-v1.0.9.exe",
-    "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.9/ZhangwaiHub-v1.0.9.exe"
+    "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe",
+    "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe"
   },
-  "file": "ZhangwaiHub-v1.0.9.exe",
-  "size": 5259264,
-  "sha256": "8e315a0086059dee5d3f8904927387383b423a8c19cd48695d5b6701f3d4d1b8",
+  "file": "ZhangwaiHub-v1.0.10.exe",
+  "size": 5315072,
+  "sha256": "fee1ef9d7bd3bd955c29a9d0c4036ac621c69e2a883ebe1272103f1108e11b0c",
   "package": {
-    "file": "ZhangwaiHub-v1.0.9.zip",
-    "size": 6503314,
-    "sha256": "ca99442df3e240e868fe90d3ea0a59106b7c00752316826356d505c32b531958",
+    "file": "ZhangwaiHub-v1.0.10.zip",
+    "size": 6527722,
+    "sha256": "d65235c176cfdf7dde58fd10ebc8f042f889e94a99a3efdd6abfae1a9077ff3e",
     "downloads": {
-      "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.9/ZhangwaiHub-v1.0.9.zip",
-      "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.9/ZhangwaiHub-v1.0.9.zip"
+      "github": "https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip",
+      "gitee": "https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip"
     }
   },
   "runFile": "掌外.exe"

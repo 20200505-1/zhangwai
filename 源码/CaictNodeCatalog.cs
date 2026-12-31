@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 
 namespace PeripheralBattery
 {
-    /// <summary>信通院「全球网测」官方测速节点。</summary>
+    /// <summary>测速节点：既用于信通院「全球网测」官方节点，也用于测速网（SpeedTest.cn）多节点。</summary>
     public sealed class CaictNode
     {
         public string Host { get; set; }
@@ -21,6 +21,14 @@ namespace PeripheralBattery
         public string Province { get; set; }
         public string City { get; set; }
         public string Oper { get; set; }
+        /// <summary>节点来源：caict（信通院官方）或 speedtestcn（测速网多节点）。</summary>
+        public string Provider { get; set; }
+        /// <summary>测速网节点专属接口地址（信通院节点为空）。</summary>
+        public string PingUrl { get; set; }
+        public string DownloadUrl { get; set; }
+        public string UploadUrl { get; set; }
+        /// <summary>测速网选点短时下载预筛吞吐（Mbps，0 表示未预筛）。</summary>
+        public double PreScreenMbps { get; set; }
         /// <summary>展示与排序使用的最终延迟（优先 HTTP 首包延迟，HTTP 不可用时回退 TCP 握手延迟；-1 表示未探测/不可达）。</summary>
         public int PingMs { get; set; }
         /// <summary>TCP 握手延迟（毫秒）。</summary>
@@ -38,10 +46,21 @@ namespace PeripheralBattery
             Province = "";
             City = "";
             Oper = "";
+            Provider = "caict";
+            PingUrl = "";
+            DownloadUrl = "";
+            UploadUrl = "";
+            PreScreenMbps = 0;
             PingMs = -1;
             TcpPingMs = -1;
             HttpPingMs = -1;
             HttpJitterMs = 0;
+        }
+
+        [ScriptIgnore]
+        public bool IsSpeedTestCn
+        {
+            get { return string.Equals(Provider, SpeedTestCnCatalog.ProviderKey, StringComparison.OrdinalIgnoreCase); }
         }
 
         [ScriptIgnore]
@@ -78,6 +97,11 @@ namespace PeripheralBattery
             n.Province = Province;
             n.City = City;
             n.Oper = Oper;
+            n.Provider = string.IsNullOrEmpty(Provider) ? "caict" : Provider;
+            n.PingUrl = PingUrl ?? "";
+            n.DownloadUrl = DownloadUrl ?? "";
+            n.UploadUrl = UploadUrl ?? "";
+            n.PreScreenMbps = PreScreenMbps;
             n.PingMs = PingMs;
             n.TcpPingMs = TcpPingMs;
             n.HttpPingMs = HttpPingMs;
@@ -96,6 +120,10 @@ namespace PeripheralBattery
         public string Province { get; set; }
         public string City { get; set; }
         public string Oper { get; set; }
+        public string Provider { get; set; }
+        public string PingUrl { get; set; }
+        public string DownloadUrl { get; set; }
+        public string UploadUrl { get; set; }
 
         public CaictNodePreference()
         {
@@ -106,10 +134,17 @@ namespace PeripheralBattery
             Province = "";
             City = "";
             Oper = "";
+            Provider = "caict";
+            PingUrl = "";
+            DownloadUrl = "";
+            UploadUrl = "";
         }
 
         [ScriptIgnore]
         public bool IsManual { get { return string.Equals(Mode, "manual", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(Host); } }
+
+        [ScriptIgnore]
+        public bool IsSpeedTestCn { get { return string.Equals(Provider, SpeedTestCnCatalog.ProviderKey, StringComparison.OrdinalIgnoreCase); } }
 
         public CaictNode ToNode()
         {
@@ -120,6 +155,10 @@ namespace PeripheralBattery
             n.Province = Province;
             n.City = City;
             n.Oper = Oper;
+            n.Provider = IsSpeedTestCn ? SpeedTestCnCatalog.ProviderKey : "caict";
+            n.PingUrl = PingUrl ?? "";
+            n.DownloadUrl = DownloadUrl ?? "";
+            n.UploadUrl = UploadUrl ?? "";
             return n;
         }
     }
@@ -315,9 +354,12 @@ namespace PeripheralBattery
                     if (pref != null)
                     {
                         if (string.IsNullOrEmpty(pref.Mode)) pref.Mode = "auto";
+                        if (string.IsNullOrEmpty(pref.Provider)) pref.Provider = "caict";
                         if (pref.Port <= 0 || pref.Port > 65535) pref.Port = 65499;
-                        // 手动节点必须是公网 IP；被篡改/非法的偏好自动回退到自动优选
-                        if (pref.IsManual && !SpeedTestSecurity.IsValidPublicNodeHost(pref.Host, pref.Port))
+                        // 只接受信通院官方或测速网节点；被篡改/非法的偏好自动回退到自动优选
+                        if (!pref.IsSpeedTestCn && !string.Equals(pref.Provider, "caict", StringComparison.OrdinalIgnoreCase))
+                            return new CaictNodePreference();
+                        if (pref.IsManual && !IsValidManualPreference(pref))
                             pref = new CaictNodePreference();
                         return pref;
                     }
@@ -327,12 +369,22 @@ namespace PeripheralBattery
             return new CaictNodePreference();
         }
 
+        private static bool IsValidManualPreference(CaictNodePreference pref)
+        {
+            if (pref == null || !pref.IsManual) return false;
+            if (pref.IsSpeedTestCn) return SpeedTestCnCatalog.IsValidManualPreference(pref);
+            return SpeedTestSecurity.IsValidPublicNodeHost(pref.Host, pref.Port);
+        }
+
         public static void SavePreference(CaictNodePreference pref)
         {
             if (pref == null) return;
             try
             {
-                if (pref.IsManual && !SpeedTestSecurity.IsValidPublicNodeHost(pref.Host, pref.Port))
+                if (string.IsNullOrEmpty(pref.Provider)) pref.Provider = "caict";
+                if (!pref.IsSpeedTestCn && !string.Equals(pref.Provider, "caict", StringComparison.OrdinalIgnoreCase))
+                    pref = new CaictNodePreference();
+                if (pref.IsManual && !IsValidManualPreference(pref))
                     pref = new CaictNodePreference();
                 string p = DataPath("caict-node-pref.json");
                 SpeedTestSecurity.WriteFile(p, Json.Serialize(pref));
@@ -437,7 +489,7 @@ namespace PeripheralBattery
             req.Headers["X-ZW-Ts"] = reqTs.ToString(CultureInfo.InvariantCulture);
             req.Headers["X-ZW-Nonce"] = nonce;
             req.Headers["X-ZW-Signature"] = SpeedTestSecurity.SignRequest("GET", req.RequestUri.PathAndQuery, "", reqTs, nonce);
-            req.Headers["X-ZW-Client"] = "ZhangwaiHub/1.0.9";
+            req.Headers["X-ZW-Client"] = "ZhangwaiHub/1.0.10";
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (MemoryStream ms = new MemoryStream())
