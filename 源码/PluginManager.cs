@@ -873,12 +873,42 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.10";
+            req.UserAgent = "ZhangwaiHub/1.0.11";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (StreamReader r = new StreamReader(s, Encoding.UTF8))
                 return r.ReadToEnd();
+        }
+
+        /// <summary>
+        /// 插件包下载：GitHub 地址先走国内加速镜像（gh-proxy.org / ghfast.top / gh-proxy.com）再回退直连；
+        /// 每条线路下载后均检查错误页面与索引 SHA-256，失败自动切换下一条，镜像只作为传输通道。
+        /// </summary>
+        private static byte[] DownloadBytesWithMirrors(string url, int timeoutMs, long maxBytes, string expectedSha256)
+        {
+            List<GitHubDownloadCandidate> candidates = GitHubDownloadMirror.Expand(url);
+            Exception last = null;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                GitHubDownloadCandidate cand = candidates[i];
+                try
+                {
+                    byte[] data = DownloadBytes(cand.Url, timeoutMs, maxBytes);
+                    if (GitHubDownloadMirror.LooksLikeErrorPage(data)) throw new InvalidOperationException("下载线路返回了错误页面");
+                    if (!string.IsNullOrEmpty(expectedSha256)
+                        && !string.Equals(Sha256Hex(data), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("插件包 SHA-256 校验失败");
+                    return data;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    try { Log("插件下载线路失败（" + cand.Label + " / " + cand.Host + "）: " + ex.Message); } catch { }
+                }
+            }
+            if (last != null) throw last;
+            throw new InvalidOperationException("插件缺少下载地址");
         }
 
         private static byte[] DownloadBytes(string url, int timeoutMs, long maxBytes)
@@ -887,7 +917,7 @@ namespace PeripheralBattery
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
-            req.UserAgent = "ZhangwaiHub/1.0.10";
+            req.UserAgent = "ZhangwaiHub/1.0.11";
             req.AllowAutoRedirect = true;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
@@ -925,13 +955,14 @@ namespace PeripheralBattery
             if (packageSpec.Length == 0 && repoDir != null) packageSpec = id + "-" + SafeStr(entry.version) + ".zip";
             if (packageSpec.Length == 0) { error = "插件缺少下载地址"; return false; }
 
+            string expected = SafeStr(entry.sha256).ToLowerInvariant();
             byte[] data;
             try
             {
                 Uri abs;
                 if (Uri.TryCreate(packageSpec, UriKind.Absolute, out abs) && (abs.Scheme == Uri.UriSchemeHttp || abs.Scheme == Uri.UriSchemeHttps))
                 {
-                    data = DownloadBytes(abs.ToString(), 20000, 150L * 1024 * 1024);
+                    data = DownloadBytesWithMirrors(abs.ToString(), 20000, 150L * 1024 * 1024, expected);
                 }
                 else if (repoDir != null)
                 {
@@ -942,13 +973,12 @@ namespace PeripheralBattery
                 else if (indexBase != null)
                 {
                     Uri u = new Uri(indexBase, packageSpec);
-                    data = DownloadBytes(u.ToString(), 20000, 150L * 1024 * 1024);
+                    data = DownloadBytesWithMirrors(u.ToString(), 20000, 150L * 1024 * 1024, expected);
                 }
                 else { error = "无法解析插件包地址"; return false; }
             }
             catch (Exception ex) { error = "下载插件失败：" + ex.Message; return false; }
 
-            string expected = SafeStr(entry.sha256).ToLowerInvariant();
             if (expected.Length > 0)
             {
                 string actual = Sha256Hex(data);
@@ -1545,6 +1575,51 @@ namespace PeripheralBattery
             }
             parts.Sort(StringComparer.OrdinalIgnoreCase);
             return string.Join(", ", parts.ToArray());
+        }
+
+        // 旧版发行包无条件预装过的 7 个插件；升级到按设备按需安装后，首次刷新设备时清理“当前未匹配设备且未被用户手动保留”的旧预装目录。
+        private static readonly string[] LegacyBundledPluginIds = new string[]
+        {
+            AppleAirPodsPluginId, JblPortablePluginId, "xiaodu-brand", "oppo-brand", "hecate-brand", "xiaomi-brand", "gamepad-hub"
+        };
+
+        /// <summary>
+        /// v1.0.11：把旧版随包预装的插件迁移为按设备按需安装。
+        /// 只执行一次（标记文件 plugins-on-demand-v1.migrated）：当前设备匹配到的插件保留；其余旧预装插件移除，
+        /// 但不写入删除抑制（原本被用户删除过的保留抑制），后续设备接入时仍会自动安装。
+        /// </summary>
+        public void CleanupLegacyPreinstalledPlugins(IEnumerable<string> keepIds)
+        {
+            try
+            {
+                string marker = Path.Combine(AppPaths.DataDir, "plugins-on-demand-v1.migrated");
+                if (File.Exists(marker)) return;
+                HashSet<string> keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (keepIds != null)
+                {
+                    foreach (string raw in keepIds)
+                    {
+                        string id = SafeStr(raw);
+                        if (id.Length > 0) keep.Add(id);
+                    }
+                }
+                for (int i = 0; i < LegacyBundledPluginIds.Length; i++)
+                {
+                    string id = LegacyBundledPluginIds[i];
+                    string dir = GetPluginDir(id);
+                    if (!Directory.Exists(dir)) continue;
+                    bool wasSuppressed = IsSuppressed(id);
+                    if (keep.Contains(id) && !wasSuppressed) continue;
+                    string msg = "";
+                    bool removed = Uninstall(id, out msg);
+                    Log("on-demand migration: legacy preinstalled plugin " + id + " -> " + (removed ? "removed" : "kept") + " (" + msg + ")");
+                    // 只有原本未被用户删除的插件才解除自动安装抑制，这样以后连接对应设备仍能按需装回
+                    if (removed && !wasSuppressed) Unsuppress(id);
+                }
+                Directory.CreateDirectory(AppPaths.DataDir);
+                File.WriteAllText(marker, DateTime.UtcNow.ToString("o"), new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Log("on-demand migration failed: " + ex.Message); }
         }
     }
 }

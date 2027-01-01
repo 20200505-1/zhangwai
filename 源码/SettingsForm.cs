@@ -30,15 +30,6 @@ namespace PeripheralBattery
         private int _backdropW, _backdropH;
         private float _backdropClock = float.NaN;
         private bool _backdropDirty = true;
-        // v18.68.4：滚动内容层缓存 —— 滚动动画进行中时，把全部卡片按 scroll=0 预渲染成一张位图，逐帧只按滚动偏移贴图切片；
-        // 停稳后自动回到实时绘制（恢复 ClearType 清晰文字）。仅在“正在滚动且画面无其它动态内容”时启用。
-        private Bitmap _contentLayer;
-        private int _contentLayerW, _contentLayerH;
-        private bool _contentLayerDirty = true;
-        private string _contentLayerSig = "";
-        private double _contentDirtyAtMs = -1;
-        private double _lastContentBuildMs = -1000;
-        private bool _fastScrollFrame;
         private bool _audioMsgShown;
         private readonly Timer _animTimer;
         private readonly Stopwatch _sw = Stopwatch.StartNew();
@@ -207,18 +198,19 @@ namespace PeripheralBattery
         private readonly List<RectangleF> _themeHits = new List<RectangleF>();
 
         // 字体
-        private readonly Font _fTitle = new Font("Microsoft YaHei UI", 15.2f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fSub = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 11.4f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fH3 = new Font("Microsoft YaHei UI", 10.6f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fBody = new Font("Microsoft YaHei UI", 9.4f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fSmall = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fToggle = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fButton = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fThLabel = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fThVal = new Font("Segoe UI", 9.8f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fHint = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fHub = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Regular, GraphicsUnit.Point);
+        // 字体统一用整像素字号（GraphicsUnit.Pixel），避免 Point→像素的小数 em 让 GDI+ 字形边缘发虚；底部提示字提升到 12px 更易读
+        private readonly Font _fTitle = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fSub = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fH3 = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fBody = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fSmall = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fToggle = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fButton = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fThLabel = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fThVal = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fHint = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fHub = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
         public SettingsForm(AppState state)
         {
@@ -301,15 +293,22 @@ namespace PeripheralBattery
                 _scrollY = _maxScroll;
                 _scrollVel = 0f;
                 LayoutControls();
-                MarkContentDirty();
                 Invalidate();
             }
             catch { }
         }
 
+        /// <summary>滚动渲染偏移按整像素取整：弹簧仍按真实时间平滑推进，但文字和卡片只在整像素位置绘制，避免半像素位移把 ClearType 文字拖虚。</summary>
+        private float VisualScrollY()
+        {
+            float s = _scrollY;
+            if (s < 0f) s = 0f;
+            return (float)Math.Floor(s + 0.5f);
+        }
+
         private void LayoutControls()
         {
-            float oy = -_scrollY;
+            float oy = -VisualScrollY();
             _contentClip = new RectangleF(0f, 70f, W, Math.Max(100f, _winH - 84f));
 
             if (_generalNoteH <= 0f)
@@ -379,7 +378,7 @@ namespace PeripheralBattery
             if (_maxScroll > 0f)
             {
                 float thumbH = Math.Max(36f, _scrollTrack.Height * (_winH / _contentHeight));
-                float ty = _scrollTrack.Y + (_scrollTrack.Height - thumbH) * (_scrollY / _maxScroll);
+                float ty = _scrollTrack.Y + (_scrollTrack.Height - thumbH) * (VisualScrollY() / _maxScroll);
                 _scrollThumb = new RectangleF(_scrollTrack.X, ty, 4f, thumbH);
             }
             else _scrollThumb = RectangleF.Empty;
@@ -587,7 +586,6 @@ namespace PeripheralBattery
                 {
                     _audioSig = sig;
                     _audioEndpoints = list;
-                    MarkContentDirty();
                     LayoutControls();
                     if (invalidateOnChange) Invalidate();
                 }
@@ -631,7 +629,6 @@ namespace PeripheralBattery
         {
             base.OnResize(e);
             _backdropDirty = true;
-            MarkContentDirty();
             ApplyRoundedRegion();
         }
 
@@ -645,7 +642,6 @@ namespace PeripheralBattery
             }
             catch { }
             _backdropDirty = true;
-            MarkContentDirty();
             Invalidate();
         }
 
@@ -664,7 +660,6 @@ namespace PeripheralBattery
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
             try { if (_backdropCache != null) { _backdropCache.Dispose(); _backdropCache = null; } } catch { }
-            try { if (_contentLayer != null) { _contentLayer.Dispose(); _contentLayer = null; } } catch { }
             try
             {
                 _fTitle.Dispose(); _fSub.Dispose(); _fH2.Dispose(); _fH3.Dispose(); _fBody.Dispose();
@@ -852,11 +847,6 @@ namespace PeripheralBattery
                         LayoutControls();
                         animating = true;
                     }
-                    else if (_fastScrollFrame)
-                    {
-                        // v18.68.4：滚动刚停稳，补一帧实时绘制（恢复 ClearType 清晰文字）
-                        Invalidate();
-                    }
                 }
                 else { _scrollY = 0f; _scrollVel = 0f; }
             }
@@ -879,14 +869,12 @@ namespace PeripheralBattery
                 if (!_tbStateTouched && _selectedTbState != activeIdx)
                 {
                     _selectedTbState = activeIdx;
-                    MarkContentDirty();
                     animating = true;
                 }
                 if (!string.Equals(tbText, _tbStatusText, StringComparison.Ordinal) || activeIdx != _tbActiveStateIndex)
                 {
                     _tbStatusText = tbText;
                     _tbActiveStateIndex = activeIdx;
-                    MarkContentDirty();
                     animating = true;
                 }
             }
@@ -900,7 +888,6 @@ namespace PeripheralBattery
             {
                 _pluginConfirmId = "";
                 _pluginConfirmUntilMs = -1;
-                MarkContentDirty();
                 if (_pluginStatus.StartsWith("再次点击", StringComparison.Ordinal))
                     SetPluginStatus(PluginSummaryText());
                 animating = true;
@@ -910,7 +897,7 @@ namespace PeripheralBattery
                 _lastPluginPollMs = nowMs;
                 string oldSig = _pluginSig;
                 RefreshPlugins(false);
-                if (!string.Equals(oldSig, _pluginSig, StringComparison.Ordinal)) { MarkContentDirty(); animating = true; }
+                if (!string.Equals(oldSig, _pluginSig, StringComparison.Ordinal)) { animating = true; }
             }
             // v18.64：插件状态胶囊颜色 / 文案、按钮组与确认删除的连续过渡
             for (int i = 0; i < _pluginRows.Count; i++)
@@ -941,16 +928,6 @@ namespace PeripheralBattery
             bool audioMsgShowing = nowMs < _audioMsgUntilMs;
             if (_audioMsgShown && !audioMsgShowing) animating = true;
             _audioMsgShown = audioMsgShowing;
-            // v18.68.4：画面静止片刻（悬停/弹簧/滚动全部停稳 180ms）后，趁机把滚动内容层预渲染好，下一次滚轮从第一帧起就顺滑
-            if (Visible && !animating && !_fastScrollFrame && _scrollY == _scrollTargetY && _scrollVel == 0f
-                && !_dragging && _pressedKey.Length == 0 && _pluginConfirmId.Length == 0
-                && !_pluginBusy && !_cleanBusy && !_driverChecking && !_updatingIndex && !_aboutChecking && !_aboutDownloading
-                && nowMs - _lastContentBuildMs > 260.0 && nowMs - _contentDirtyAtMs > 180.0
-                && (_contentLayerDirty || !string.Equals(_contentLayerSig, ContentSig(), StringComparison.Ordinal))
-                && HoverSettled() && ToggleSettled() && PluginVisualsSettled())
-            {
-                PrepareContentLayer();
-            }
             if (Visible && (animating || _dragging)) Invalidate();
         }
 
@@ -1081,7 +1058,6 @@ namespace PeripheralBattery
             if (key != _hoverKey)
             {
                 _hoverKey = key;
-                MarkContentDirty();
                 Invalidate();
             }
             Cursor = key.Length == 0 ? Cursors.Default : (key == "title" ? Cursors.SizeAll : Cursors.Hand);
@@ -1091,7 +1067,7 @@ namespace PeripheralBattery
         {
             base.OnMouseLeave(e);
             if (_dragging) return;
-            if (_hoverKey.Length > 0) { _hoverKey = ""; MarkContentDirty(); Invalidate(); }
+            if (_hoverKey.Length > 0) { _hoverKey = ""; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1111,7 +1087,6 @@ namespace PeripheralBattery
             }
             string k = HitKey(e.Location);
             _hoverKey = k;
-            MarkContentDirty();
             if (k == "title")
             {
                 _dragging = true;
@@ -1137,7 +1112,6 @@ namespace PeripheralBattery
             string hit = HitKey(e.Location);
             string pressed = _pressedKey;
             _pressedKey = "";
-            MarkContentDirty();   // v18.68.4：任意点击都可能改变配置/状态，内容层缓存一律标脏
             Invalidate();
             if (pressed.Length == 0 || pressed != hit) return;
 
@@ -1358,7 +1332,6 @@ namespace PeripheralBattery
             if (v > 50) v = 50;
             if (v == _state.Config.Threshold) return;
             _state.Config.Threshold = v;
-            MarkContentDirty();
             _state.SaveConfig();
             _state.RaiseChanged();
             Invalidate();
@@ -1500,7 +1473,6 @@ namespace PeripheralBattery
                         ? "已关闭自动更新：新版本 " + pend0.Version + " 已下载但不会自动安装，点击「检查软件更新」可立即重启安装。"
                         : "已关闭自动更新：仍可手动点击「检查软件更新」下载并安装。";
                 }
-                MarkContentDirty();
                 Invalidate();
                 return;
             }
@@ -1921,7 +1893,6 @@ namespace PeripheralBattery
                 {
                     if (IsDisposed || _aboutChecking) return;
                     _aboutStatus = status;
-                    MarkContentDirty();
                     Invalidate();
                 }));
             }
@@ -1933,7 +1904,6 @@ namespace PeripheralBattery
             if (_aboutChecking || _aboutDownloading) return;
             _aboutChecking = true;
             _aboutStatus = "正在联网检查掌外最新版本…";
-            MarkContentDirty();
             Invalidate();
             AppUpdateService.CheckAsync(delegate(AppUpdateResult res)
             {
@@ -1965,7 +1935,6 @@ namespace PeripheralBattery
                             {
                                 _aboutStatus = "发现新版本 " + res.LatestVersion + "（当前 " + res.LocalVersion + "，" + stamp + " 检查）" + (res.HasDownloadStats ? " · GitHub 累计下载 " + res.TotalDownloads + " 次" : "");
                                 _state.Log("app update check: " + res.Message);
-                                MarkContentDirty();
                                 Invalidate();
                                 string body = "发现掌外新版本：" + res.LatestVersion + "\n当前版本：" + res.LocalVersion
                                     + (res.Notes.Length > 0 ? "\n\n更新说明：\n" + res.Notes : "")
@@ -1980,7 +1949,6 @@ namespace PeripheralBattery
                             else
                             {
                                 _aboutStatus = "已是最新版本 " + res.LocalVersion + "（" + stamp + " 检查）" + (res.HasDownloadStats ? " · GitHub 累计下载 " + res.TotalDownloads + " 次" : "");
-                                MarkContentDirty();
                                 Invalidate();
                                 MessageBox.Show(this, "当前已是最新版本：" + res.LocalVersion + "\n" + statsText
                                     + "\n检查时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
@@ -1990,7 +1958,6 @@ namespace PeripheralBattery
                         else
                         {
                             _aboutStatus = "检查更新失败（" + stamp + "），请检查网络后重试";
-                            MarkContentDirty();
                             Invalidate();
                             MessageBox.Show(this, (res != null && !string.IsNullOrEmpty(res.Message) ? res.Message : "联网检查失败") + "\n\n检查时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                                 "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2011,7 +1978,6 @@ namespace PeripheralBattery
             }
             _aboutDownloading = true;
             _aboutStatus = "正在准备下载 " + res.LatestVersion + " 更新包…";
-            MarkContentDirty();
             Invalidate();
             AppUpdater.DownloadAndStageAsync(res, delegate(string line) { try { _state.Log("app update: " + line); } catch { } }, delegate(bool ok, string msg)
             {
@@ -2025,7 +1991,6 @@ namespace PeripheralBattery
                         if (ok)
                         {
                             _aboutStatus = msg + "；旧更新安装包已清理。";
-                            MarkContentDirty();
                             Invalidate();
                             _state.Log("app update ready: " + msg);
                             bool autoOn = _state.Config.AutoUpdate;
@@ -2047,14 +2012,12 @@ namespace PeripheralBattery
                                 _aboutStatus = autoOn
                                     ? "新版本 " + res.LatestVersion + " 已下载完成，下次启动掌外时自动更新。"
                                     : "新版本 " + res.LatestVersion + " 已下载完成，重新点击「检查软件更新」可立即重启安装。";
-                                MarkContentDirty();
                                 Invalidate();
                             }
                         }
                         else
                         {
                             _aboutStatus = "自动更新失败：" + msg;
-                            MarkContentDirty();
                             Invalidate();
                             MessageBox.Show(this, "自动更新失败：" + msg + "\n\n可打开发布页手动下载，或稍后重试。", "更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
@@ -2110,7 +2073,6 @@ namespace PeripheralBattery
                             if (r != null)
                             {
                                 _cleanScan = r;
-                                MarkContentDirty();
                                 if (!string.Equals(r.Signature, _cleanSig, StringComparison.Ordinal))
                                 {
                                     _cleanSig = r.Signature;
@@ -2145,7 +2107,6 @@ namespace PeripheralBattery
                         {
                             _cleanBusy = false;
                             if (scan != null) { _cleanScan = scan; _cleanSig = scan.Signature; }
-                            MarkContentDirty();
                             string msg = res != null ? res.Message : "清理失败";
                             _cleanStatus = msg;
                             try
@@ -2821,156 +2782,10 @@ namespace PeripheralBattery
             }
         }
 
-        // ───────────────────────── v18.68.4：滚动内容层缓存 ─────────────────────────
-
-        /// <summary>标记滚动内容层过期（悬停/点击/状态变化后调用），并记录时刻用于空闲时预渲染。</summary>
-        private void MarkContentDirty()
+        /// <summary>只绘制进入内容区视口的卡片（阴影外扩约 24px），减少滚动时无效卡片绘制开销。</summary>
+        private bool CardInView(RectangleF card)
         {
-            _contentLayerDirty = true;
-            _contentDirtyAtMs = _sw.Elapsed.TotalMilliseconds;
-        }
-
-        /// <summary>画面静止片刻后预先渲染内容层，下一次滚轮从第一帧起即可走贴图快路径。</summary>
-        private void PrepareContentLayer()
-        {
-            int w = (int)Math.Round(W);
-            int hNeed = Math.Max(16, (int)Math.Ceiling(_contentHeight) + 2);
-            if (BuildContentLayer(w, hNeed, ContentSig())) _contentLayerDirty = false;
-        }
-
-        private bool HoverSettled()
-        {
-            foreach (KeyValuePair<string, float> kv in _hoverAnim)
-                if (kv.Value > 0.004f && kv.Value < 0.996f) return false;
-            return true;
-        }
-
-        private bool ToggleSettled()
-        {
-            for (int i = 0; i < _toggleAnim.Length; i++)
-            {
-                float target = ToggleValue(i) ? 1f : 0f;
-                if (Math.Abs(_toggleAnim[i] - target) > 0.004f || Math.Abs(_toggleVel[i]) > 0.2f) return false;
-            }
-            return true;
-        }
-
-        private bool PluginVisualsSettled()
-        {
-            if (_pluginStatusAnim < 0.999f) return false;
-            foreach (KeyValuePair<string, PluginVisualState> kv in _pluginVisuals)
-            {
-                PluginVisualState vs = kv.Value;
-                if (vs == null) continue;
-                if (Math.Abs(vs.State - (float)vs.StateKey) > 0.02f) return false;
-                if (Math.Abs(vs.Installed - (float)Math.Round(vs.Installed)) > 0.02f) return false;
-                if (vs.Confirm > 0.004f || vs.Pulse > 0.004f) return false;
-            }
-            return true;
-        }
-
-        /// <summary>内容层缓存依赖的动态文本/状态签名：任一项变化即视为过期（点击、悬停等由 _contentLayerDirty 标脏）。</summary>
-        private string ContentSig()
-        {
-            System.Text.StringBuilder sb = new System.Text.StringBuilder(320);
-            sb.Append((int)W).Append('|').Append(_winH.ToString("F2")).Append('|').Append(_contentHeight.ToString("F2")).Append('|');
-            sb.Append(GlassUi.Current != null ? GlassUi.Current.GetHashCode() : 0).Append('|');
-            sb.Append(_wall != null ? _wall.GetHashCode() : 0).Append('|');
-            sb.Append(_tbStatusText).Append('|').Append(_tbActiveStateIndex).Append('|').Append(_selectedTbState).Append('|');
-            sb.Append(_audioSig).Append('|').Append(_audioMsg).Append('|').Append(_sw.Elapsed.TotalMilliseconds < _audioMsgUntilMs ? '1' : '0').Append('|');
-            sb.Append(_pluginSig).Append('|').Append(_pluginStatus).Append('|').Append(_pluginRows.Count).Append('|');
-            sb.Append(_cleanStatus).Append('|').Append(_cleanScan != null ? _cleanScan.Signature : "").Append('|');
-            sb.Append(_driverStatus).Append('|').Append(_driverChecking ? '1' : '0').Append('|').Append(_updatingIndex ? '1' : '0');
-            sb.Append(_aboutStatus).Append('|').Append(_aboutChecking ? '1' : '0').Append('|').Append(_aboutDownloading ? '1' : '0').Append('|').Append(_aboutUpdateUrl).Append('|').Append(AppUpdateService.CurrentVersion);
-            AppConfig ac = _state != null ? _state.Config : null;
-            if (ac != null) sb.Append('|').Append(ac.AppUpdateTotalDownloads).Append('|').Append(ac.AppUpdateLatestDownloads).Append('|').Append(ac.AppUpdateStatsVersion ?? "").Append('|').Append(ac.AutoUpdate ? '1' : '0');
-            return sb.ToString();
-        }
-
-        /// <summary>把全部滚动卡片按 scroll=0 预渲染到内容层位图（透明底，灰度抗锯齿，仅用于滚动过程中的逐帧贴图）。</summary>
-        private bool BuildContentLayer(int w, int h, string sig)
-        {
-            _lastContentBuildMs = _sw.Elapsed.TotalMilliseconds;
-            try
-            {
-                if (_contentLayer == null || _contentLayerW != w || _contentLayerH != h)
-                {
-                    if (_contentLayer != null) { try { _contentLayer.Dispose(); } catch { } }
-                    _contentLayer = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                    _contentLayerW = w;
-                    _contentLayerH = h;
-                }
-                float keepScroll = _scrollY, keepTarget = _scrollTargetY;
-                _scrollY = 0f;
-                _scrollTargetY = 0f;
-                LayoutControls();
-                try
-                {
-                    using (Graphics cg = Graphics.FromImage(_contentLayer))
-                    {
-                        cg.Clear(Color.Transparent);
-                        cg.SmoothingMode = SmoothingMode.AntiAlias;
-                        cg.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        cg.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        // 位图带透明通道：使用灰度抗锯齿，避免 ClearType 在透明背景上留下半透明毛边；停稳后会补一帧实时 ClearType 绘制
-                        cg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        DrawGeneralCard(cg);
-                        DrawTrayCard(cg);
-                        DrawTaskbarCard(cg);
-                        DrawLyricsCard(cg);
-                        DrawDisplayCard(cg);
-                        DrawAudioCard(cg);
-                        DrawLookCard(cg);
-                        DrawCleanCard(cg);
-                        DrawPluginCard(cg);
-                        DrawDriverCard(cg);
-                        DrawAboutCard(cg);
-                    }
-                }
-                finally
-                {
-                    _scrollY = keepScroll;
-                    _scrollTargetY = keepTarget;
-                    LayoutControls();
-                }
-                _contentLayerSig = sig ?? "";
-                _contentLayerDirty = false;
-                return true;
-            }
-            catch
-            {
-                _contentLayerSig = "";
-                return false;
-            }
-        }
-
-        /// <summary>v18.68.4：滚动动画进行中且画面无其它动态状态时返回 true，只把内容层位图按滚动偏移做 1:1 切片贴图。</summary>
-        private bool TryFastScrollPaint(Graphics g)
-        {
-            if (_scrollY == _scrollTargetY && _scrollVel == 0f) return false;
-            if (_pressedKey.Length > 0 || _dragging) return false;
-            if (_pluginConfirmId.Length > 0 || _pluginBusy || _cleanBusy || _driverChecking || _updatingIndex || _aboutChecking || _aboutDownloading) return false;
-            if (!HoverSettled() || !ToggleSettled() || !PluginVisualsSettled()) return false;
-            int w = (int)Math.Round(W);
-            int hNeed = Math.Max(16, (int)Math.Ceiling(_contentHeight) + 2);
-            string sig = ContentSig();
-            if (_contentLayer == null || _contentLayerDirty || _contentLayerW != w || _contentLayerH != hNeed
-                || !string.Equals(_contentLayerSig, sig, StringComparison.Ordinal))
-            {
-                if (!BuildContentLayer(w, hNeed, sig)) return false;
-            }
-            int clipTop = (int)Math.Floor(_contentClip.Top);
-            int clipH = (int)Math.Ceiling(_contentClip.Height);
-            int sy = (int)Math.Floor(_scrollY);
-            if (sy < 0) sy = 0;
-            int srcY = clipTop + sy;
-            int avail = _contentLayerH - srcY;
-            if (avail <= 0) return false;
-            if (clipH > avail) clipH = avail;
-            g.InterpolationMode = InterpolationMode.NearestNeighbor;
-            g.DrawImage(_contentLayer, new Rectangle(0, clipTop, w, clipH), new Rectangle(0, srcY, w, clipH), GraphicsUnit.Pixel);
-            _fastScrollFrame = true;
-            return true;
+            return card.Bottom > _contentClip.Top - 24f && card.Top < _contentClip.Bottom + 24f;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -2989,24 +2804,22 @@ namespace PeripheralBattery
                 DrawFrameWash(g);
             }
 
-            // 卡片内容区可滚动，裁剪在标题栏下方
+            // 卡片内容区可滚动，裁剪在标题栏下方。
+            // 滚动期间与静止时使用同一套实时 ClearType 绘制：旧版“透明位图灰度抗锯齿缓存”会丢掉 ClearType 的次像素锐度，
+            // 导致一滚动文字就变软、变灰；现在只跳过视口外卡片，把每帧耗时压到 60fps 预算内。
             GraphicsState gs = g.Save();
             g.SetClip(_contentClip, CombineMode.Replace);
-            if (!TryFastScrollPaint(g))
-            {
-                _fastScrollFrame = false;
-                DrawGeneralCard(g);
-                DrawTrayCard(g);
-                DrawTaskbarCard(g);
-                DrawLyricsCard(g);
-                DrawDisplayCard(g);
-                DrawAudioCard(g);
-                DrawLookCard(g);
-                DrawCleanCard(g);
-                DrawPluginCard(g);
-                DrawDriverCard(g);
-                DrawAboutCard(g);
-            }
+            if (CardInView(_cardGeneral)) DrawGeneralCard(g);
+            if (CardInView(_cardTray)) DrawTrayCard(g);
+            if (CardInView(_cardTaskbar)) DrawTaskbarCard(g);
+            if (CardInView(_cardLyrics)) DrawLyricsCard(g);
+            if (CardInView(_cardDisplay)) DrawDisplayCard(g);
+            if (CardInView(_cardAudio)) DrawAudioCard(g);
+            if (CardInView(_cardLook)) DrawLookCard(g);
+            if (CardInView(_cardClean)) DrawCleanCard(g);
+            if (CardInView(_cardPlugins)) DrawPluginCard(g);
+            if (CardInView(_cardDriver)) DrawDriverCard(g);
+            if (CardInView(_cardAbout)) DrawAboutCard(g);
             g.Restore(gs);
 
             // 右侧细滚动条
@@ -3239,7 +3052,6 @@ namespace PeripheralBattery
             if (!c.ShowTaskbarMedia) c.ShowTaskbarMedia = true;
             _state.SaveConfig();
             _state.RaiseChanged();
-            MarkContentDirty();
             Invalidate();
         }
 

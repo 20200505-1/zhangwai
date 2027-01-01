@@ -489,7 +489,7 @@ namespace PeripheralBattery
             req.Headers["X-ZW-Ts"] = reqTs.ToString(CultureInfo.InvariantCulture);
             req.Headers["X-ZW-Nonce"] = nonce;
             req.Headers["X-ZW-Signature"] = SpeedTestSecurity.SignRequest("GET", req.RequestUri.PathAndQuery, "", reqTs, nonce);
-            req.Headers["X-ZW-Client"] = "ZhangwaiHub/1.0.10";
+            req.Headers["X-ZW-Client"] = "ZhangwaiHub/1.0.11";
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (MemoryStream ms = new MemoryStream())

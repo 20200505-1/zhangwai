@@ -21,6 +21,8 @@ namespace PeripheralBattery
         public string DownloadUrlGitee = "";
         public string DownloadUrlGitHub = "";
         public string FileName = "";
+        public string Sha256 = "";
+        public long PackageSize;
         public string PublishedAt = "";
         public string Notes = "";
         public string Message = "";
@@ -37,7 +39,7 @@ namespace PeripheralBattery
     /// </summary>
     public static class AppUpdateService
     {
-        public const string CurrentVersion = "v1.0.10";
+        public const string CurrentVersion = "v1.0.11";
         public const string AppDisplayName = "掌外 ZhangwaiHub";
         public const string WebsiteUrl = "https://20200505-1.github.io/zhangwai/";
         public const string GitHubUrl = "https://github.com/20200505-1/zhangwai";
@@ -101,6 +103,14 @@ namespace PeripheralBattery
                     if (string.IsNullOrEmpty(res.FileName)) res.FileName = "ZhangwaiHub-" + res.LatestVersion + ".zip";
                     res.DownloadUrlGitHub = PickDownloadUrl(gh, true, res.LatestVersion, res.FileName);
                     res.DownloadUrlGitee = PickDownloadUrl(gt, false, res.LatestVersion, res.FileName);
+                    // GitHub Release API 会给出安装包的 SHA-256 与大小；Gitee 若能拿到同一文件也按它校验
+                    if (gh != null
+                        && string.Equals(gh.LatestVersion, res.LatestVersion, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(gh.FileName, res.FileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        res.Sha256 = gh.Sha256;
+                        res.PackageSize = gh.PackageSize;
+                    }
                     res.DownloadUrl = res.DownloadUrlGitee.Length > 0 ? res.DownloadUrlGitee
                         : (res.DownloadUrlGitHub.Length > 0 ? res.DownloadUrlGitHub : chosen.DownloadUrl);
                     res.Source = gh != null && gt != null ? "GitHub / Gitee" : (gh != null ? "GitHub" : "Gitee");
@@ -190,6 +200,8 @@ namespace PeripheralBattery
             // 优先取 Release 里的掌外安装包（ZhangwaiHub-*），没有时再回落到其它附件与发布页。
             string download = "";
             string pickedName = "";
+            string pickedSha = "";
+            long pickedSize = 0;
             string fallback = "";
             string fallbackName = "";
             bool hasCountField = false;
@@ -217,7 +229,15 @@ namespace PeripheralBattery
                         if (IsUpdatePackageName(name))
                         {
                             latestCount += dc;
-                            if (download.Length == 0) { download = url; pickedName = name; }
+                            if (download.Length == 0)
+                            {
+                                download = url;
+                                pickedName = name;
+                                pickedSha = GitHubDownloadMirror.NormalizeSha256(Str(a, "digest"));
+                                long sz;
+                                long.TryParse(Str(a, "size"), out sz);
+                                pickedSize = sz;
+                            }
                         }
                         else
                         {
@@ -238,6 +258,8 @@ namespace PeripheralBattery
             }
             res.DownloadUrl = download.Length > 0 ? download : releaseUrl;
             res.FileName = pickedName;
+            res.Sha256 = pickedSha;
+            res.PackageSize = pickedSize;
             if (github && hasCountField)
             {
                 res.HasDownloadStats = true;

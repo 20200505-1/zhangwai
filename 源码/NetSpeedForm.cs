@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -33,22 +34,23 @@ namespace PeripheralBattery
         private float _animClock;
         private Bitmap _wall;
 
-        private readonly Font _fTitle = new Font("Microsoft YaHei UI", 14.6f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fSub = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 9.6f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fMetric = new Font("Microsoft YaHei UI", 14.2f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fMetricSmall = new Font("Microsoft YaHei UI", 12.4f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fUnit = new Font("Microsoft YaHei UI", 7.6f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fGauge = new Font("Microsoft YaHei UI", 21f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fEstimate = new Font("Microsoft YaHei UI", 15.5f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fBody = new Font("Microsoft YaHei UI", 8.7f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fSmall = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fSmallB = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fTiny = new Font("Microsoft YaHei UI", 7.5f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _fTinyB = new Font("Microsoft YaHei UI", 7.5f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fButton = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fGuideTitle = new Font("Microsoft YaHei UI", 11.2f, FontStyle.Bold, GraphicsUnit.Point);
-        private readonly Font _fBadge = new Font("Microsoft YaHei UI", 6.4f, FontStyle.Bold, GraphicsUnit.Point);
+        // 整像素字号（GraphicsUnit.Pixel）让 ClearType 字形网格更稳定；信息密集的卡片仍保持紧凑行高
+        private readonly Font _fTitle = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fSub = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fH2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fMetric = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fMetricSmall = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fUnit = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fGauge = new Font("Microsoft YaHei UI", 28f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fEstimate = new Font("Microsoft YaHei UI", 21f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fBody = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fSmall = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fSmallB = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fTiny = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fTinyB = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fButton = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fGuideTitle = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fBadge = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold, GraphicsUnit.Pixel);
 
         private NetworkSpeedTestEngine _engine;
         private volatile bool _stopRequested;
@@ -88,6 +90,21 @@ namespace PeripheralBattery
         private int _historyCount;
         private bool _historyCopied;
         private readonly Stopwatch _historyCopiedSw = new Stopwatch();
+
+        // v1.0.11：IPv4/IPv6 双栈检测、连接质量评分、延迟对比、常用服务时延与游戏 / 视频 / 直播 / 网页低时延（参考便民查询网 + 花瓣测速的信息维度）
+        private bool _pageDiag;
+        private bool _pageLow;
+        private NetworkDiagnosticsRunner _diagRunner;
+        private volatile bool _diagRunning;
+        private volatile bool _diagStopRequested;
+        private int _diagGen;
+        private DualStackReport _diagReport;
+        private string _diagStatus = "";
+        private string _diagError = "";
+        private bool _diagCopied;
+        private readonly Stopwatch _diagCopiedSw = new Stopwatch();
+        private static readonly Color V4Color = Color.FromArgb(255, 37, 110, 235);
+        private static readonly Color V6Color = Color.FromArgb(255, 22, 163, 74);
 
         private static Color Ink { get { return GlassUi.Ink; } }
         private static Color Muted { get { return Color.FromArgb(255, 71, 85, 105); } }
@@ -154,6 +171,11 @@ namespace PeripheralBattery
 
         private RectangleF TopCard { get { return new RectangleF(24f, 68f, W - 48f, 176f); } }
         private RectangleF CloseRect { get { return new RectangleF(W - 58f, 15f, 36f, 36f); } }
+        private RectangleF SpeedTabRect { get { return new RectangleF(W - 58f - 12f - 264f, 21f, 82f, 30f); } }
+        private RectangleF DiagTabRect { get { return new RectangleF(SpeedTabRect.Right + 6f, 21f, 86f, 30f); } }
+        private RectangleF LowTabRect { get { return new RectangleF(DiagTabRect.Right + 6f, 21f, 84f, 30f); } }
+        private RectangleF DiagStartRect { get { return new RectangleF(W - 24f - 132f, H - 56f, 132f, 38f); } }
+        private RectangleF DiagCopyRect { get { return new RectangleF(DiagStartRect.X - 8f - 108f, H - 55f, 108f, 36f); } }
         private RectangleF StartRect { get { return new RectangleF(W - 24f - 152f, H - 56f, 152f, 38f); } }
         private RectangleF HistoryButtonRect { get { return new RectangleF(GuideRect.X - 8f - 96f, H - 52f, 96f, 30f); } }
         private RectangleF CopyRect { get { return new RectangleF(HistoryButtonRect.X - 8f - 106f, H - 55f, 106f, 36f); } }
@@ -161,7 +183,7 @@ namespace PeripheralBattery
         private RectangleF NodeButtonRect { get { return new RectangleF(TopCard.Right - 18f - 88f, TopCard.Y + 12f, 88f, 26f); } }
         private RectangleF PickerPanelRect { get { return new RectangleF((W - 600f) / 2f, 64f, 600f, 556f); } }
         private RectangleF PickerCloseRect { get { RectangleF p = PickerPanelRect; return new RectangleF(p.Right - 46f, p.Y + 12f, 32f, 32f); } }
-        private RectangleF GuidePanelRect { get { return new RectangleF((W - 600f) / 2f, 64f, 600f, 560f); } }
+        private RectangleF GuidePanelRect { get { return new RectangleF((W - 600f) / 2f, 34f, 600f, 640f); } }
         private RectangleF GuideCloseRect { get { RectangleF p = GuidePanelRect; return new RectangleF(p.Right - 46f, p.Y + 12f, 32f, 32f); } }
 
         private RectangleF HistoryPanelRect { get { return new RectangleF(40f, 42f, W - 80f, 592f); } }
@@ -219,7 +241,8 @@ namespace PeripheralBattery
                 bool dirty = false;
                 if (_copied && _copiedSw.ElapsedMilliseconds > 2200) { _copied = false; _copiedSw.Reset(); dirty = true; }
                 if (_historyCopied && _historyCopiedSw.ElapsedMilliseconds > 1800) { _historyCopied = false; _historyCopiedSw.Reset(); dirty = true; }
-                if (_running || dirty) Invalidate();
+                if (_diagCopied && _diagCopiedSw.ElapsedMilliseconds > 1800) { _diagCopied = false; _diagCopiedSw.Reset(); dirty = true; }
+                if (_running || _diagRunning || dirty) Invalidate();
             };
             _animTimer.Start();
         }
@@ -273,6 +296,9 @@ namespace PeripheralBattery
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             _pickerGen++;
+            _diagGen++;
+            _diagStopRequested = true;
+            try { if (_diagRunner != null) _diagRunner.Cancel(); } catch { }
             try { if (_engine != null) _engine.Cancel(); } catch { }
             try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
             try { if (_wall != null) { _wall.Dispose(); _wall = null; } } catch { }
@@ -324,6 +350,15 @@ namespace PeripheralBattery
                 return row >= 0 ? "pick:" + row : "";
             }
             if (CloseRect.Contains(pt)) return "close";
+            if (SpeedTabRect.Contains(pt)) return "tab:0";
+            if (DiagTabRect.Contains(pt)) return "tab:1";
+            if (LowTabRect.Contains(pt)) return "tab:2";
+            if (_pageDiag || _pageLow)
+            {
+                if (DiagStartRect.Contains(pt)) return "diagstart";
+                if (DiagCopyRect.Contains(pt) && _diagReport != null && _diagReport.Done) return "diagcopy";
+                return "";
+            }
             if (CopyRect.Contains(pt) && _done && _result != null) return "copy";
             if (StartRect.Contains(pt)) return "start";
             if (HistoryButtonRect.Contains(pt)) return "histbtn";
@@ -440,11 +475,20 @@ namespace PeripheralBattery
                 return;
             }
             if (e.KeyCode == Keys.Escape) { e.Handled = true; Close(); }
-            else if (e.KeyCode == Keys.Enter) { e.Handled = true; HandleHit("start"); }
+            else if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                HandleHit(_pageDiag || _pageLow ? "diagstart" : "start");
+            }
         }
 
         private void HandleHit(string key)
         {
+            if (key == "tab:0") { SwitchPageTo(0); return; }
+            if (key == "tab:1") { SwitchPageTo(1); return; }
+            if (key == "tab:2") { SwitchPageTo(2); return; }
+            if (key == "diagstart") { if (_diagRunning) StopDiagCheck(); else StartDiagCheck(); return; }
+            if (key == "diagcopy") { CopyDiagReport(); return; }
             if (key == "histbtn") { OpenHistory(); return; }
             if (key == "histclose") { CloseHistory(); return; }
             if (key == "histcopy") { CopyHistoryRecord(); return; }
@@ -863,7 +907,11 @@ namespace PeripheralBattery
                     + "抖动：" + r.JitterMs.ToString("0.0") + " ms · 丢包率 " + r.LossPercent.ToString("0.0") + "%\r\n"
                     + "评级：" + r.Grade + "\r\n"
                     + "建议：" + r.Advice + "\r\n"
-                    + "安全：HTTPS/TLS 传输 + 加密节点接口（HMAC / AES）· 本地状态 AES-256 加密\r\n"
+                    + "安全：控制接口 HTTPS/TLS + HMAC 签名 · 站点探测 HTTPS/TLS 1.2+ 证书校验 · 游戏线路 TCP 443 握手 · 本地历史 AES-256 加密\r\n"
+                    + (_diagReport != null && _diagReport.FamiliesDone
+                        ? "双栈检测：" + _diagReport.ConnectionType + " · 连接质量 " + _diagReport.Score + " 分（" + _diagReport.ScoreLevel + "）\r\n"
+                          + BestGameSummaryLine()
+                        : "")
                     + "时间：" + r.FinishedAt.ToString("yyyy-MM-dd HH:mm:ss");
                 Clipboard.SetText(text);
                 _copied = true;
@@ -871,6 +919,225 @@ namespace PeripheralBattery
                 Invalidate();
             }
             catch { }
+        }
+
+        // ------------------------------------------------------------------ 双栈检测与网络诊断
+
+        private void SwitchPage(bool diag)
+        {
+            SwitchPageTo(diag ? 1 : 0);
+        }
+
+        private void SwitchPageTo(int page)
+        {
+            page = Math.Max(0, Math.Min(2, page));
+            bool diag = page == 1;
+            bool low = page == 2;
+            if (_pageDiag == diag && _pageLow == low) return;
+            if (_historyOpen) CloseHistory();
+            if (_guideOpen) CloseGuide();
+            if (_pickerOpen) CloseNodePicker();
+            _pageDiag = diag;
+            _pageLow = low;
+            _hoverKey = "";
+            _pressedKey = "";
+            Invalidate();
+            if (page > 0 && !_diagRunning && _diagReport == null) StartDiagCheck();
+        }
+
+        private void StartDiagCheck()
+        {
+            if (_diagRunning) return;
+            NetworkDiagnosticsRunner runner = new NetworkDiagnosticsRunner();
+            _diagRunner = runner;
+            int gen = ++_diagGen;
+            _diagRunning = true;
+            _diagStopRequested = false;
+            _diagCopied = false;
+            _diagError = "";
+            _diagStatus = "正在并行探测 IPv4 / IPv6 连通性…";
+            _diagReport = new DualStackReport();
+            _diagReport.Stage = _diagStatus;
+            _diagReport.Progress = 2;
+            _diagReport.LocalNetworkName = _networkName;
+            Invalidate();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                DualStackReport result = null;
+                string err = "";
+                try
+                {
+                    result = runner.Run(_networkName, delegate(DualStackReport r)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        try
+                        {
+                            if (gen != _diagGen) return;
+                            BeginInvoke((Action)delegate
+                            {
+                                if (gen != _diagGen) return;
+                                if (r != null)
+                                {
+                                    _diagReport = r;
+                                    if (!string.IsNullOrEmpty(r.Stage)) _diagStatus = r.Stage;
+                                }
+                                Invalidate();
+                            });
+                        }
+                        catch { }
+                    });
+                }
+                catch (Exception ex) { err = ex.Message; }
+                try
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)delegate
+                    {
+                        if (gen != _diagGen) return;
+                        _diagRunning = false;
+                        _diagStopRequested = false;
+                        if (err.Length > 0)
+                        {
+                            _diagError = err;
+                            _diagStatus = "检测失败";
+                            if (_diagReport == null) _diagReport = new DualStackReport();
+                            _diagReport.Stage = "检测失败";
+                        }
+                        else if (result != null)
+                        {
+                            _diagReport = result;
+                            _diagStatus = result.Cancelled ? "检测已停止" : "检测完成";
+                        }
+                        Invalidate();
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void StopDiagCheck()
+        {
+            if (!_diagRunning) return;
+            _diagStopRequested = true;
+            _diagStatus = "正在停止检测…";
+            try { if (_diagRunner != null) _diagRunner.Cancel(); } catch { }
+            Invalidate();
+        }
+
+        private static string DiagDelayText(DiagFamilyResult f)
+        {
+            if (f == null || !f.Supported || f.BestMs <= 0) return "";
+            return "最快 " + f.BestMs.ToString("0.0") + " ms · 平均 " + f.AvgMs.ToString("0.0") + " ms · 抖动 " + Math.Max(0, f.JitterMs).ToString("0.0") + " ms";
+        }
+
+        private void CopyDiagReport()
+        {
+            if (_diagReport == null || !_diagReport.Done) return;
+            try
+            {
+                DualStackReport r = _diagReport;
+                StringBuilder sb = new StringBuilder();
+                sb.Append("掌外网络双栈与低时延诊断报告\r\n");
+                sb.Append("时间：").Append((r.CheckedAt > DateTime.MinValue ? r.CheckedAt : DateTime.Now).ToString("yyyy-MM-dd HH:mm:ss")).Append("\r\n");
+                if (!string.IsNullOrEmpty(r.LocalNetworkName)) sb.Append("当前网络：").Append(r.LocalNetworkName).Append("\r\n");
+                sb.Append("连接类型：").Append(r.ConnectionType).Append(string.IsNullOrEmpty(r.ConnectionDetail) ? "" : " · " + r.ConnectionDetail).Append("\r\n");
+                sb.Append("连接质量评分：").Append(r.Score).Append(" / 100（").Append(r.ScoreLevel).Append("）").Append(string.IsNullOrEmpty(r.ScoreNote) ? "" : " · " + r.ScoreNote).Append("\r\n");
+                sb.Append("IPv4：").Append(FamilyReportLine(r.IPv4, "IPv4")).Append("\r\n");
+                sb.Append("IPv6：").Append(FamilyReportLine(r.IPv6, "IPv6")).Append("\r\n");
+                if (r.Services != null && r.Services.Count > 0)
+                {
+                    sb.Append("常用服务时延（HTTPS HEAD，3 次取最快）：\r\n");
+                    for (int i = 0; i < r.Services.Count; i++)
+                    {
+                        DiagServiceResult s = r.Services[i];
+                        if (s == null) continue;
+                        string text = s.Name + "：";
+                        if (s.SuccessCount > 0 && s.BestMs > 0) text += s.BestMs.ToString("0.0") + " ms（" + s.SuccessCount + "/" + s.Attempts + " 次成功）";
+                        else if (s.Done) text += "超时 / 不可达";
+                        else text += "未完成";
+                        sb.Append("  ").Append(text).Append("\r\n");
+                    }
+                }
+                if (r.LowLatency != null && r.LowLatency.Count > 0)
+                {
+                    sb.Append("游戏低时延（官方服务边缘 TCP 443 握手，5 次采样，非游戏内 UDP 实测）：\r\n");
+                    for (int i = 0; i < r.LowLatency.Count; i++)
+                    {
+                        DiagLowLatencyResult s = r.LowLatency[i];
+                        if (s == null || s.Category != "游戏") continue;
+                        sb.Append("  ").Append(LowLatencyLine(s)).Append("\r\n");
+                    }
+                    sb.Append("视频 / 直播 / 网页首包时延（HTTPS HEAD，3 次取最快）：\r\n");
+                    for (int i = 0; i < r.LowLatency.Count; i++)
+                    {
+                        DiagLowLatencyResult s = r.LowLatency[i];
+                        if (s == null || s.Category == "游戏") continue;
+                        sb.Append("  ").Append(LowLatencyLine(s)).Append("\r\n");
+                    }
+                }
+                sb.Append("说明：连接质量评分按最快延迟与协议完整度计算；单栈扣 12 分。\r\n");
+                sb.Append("说明：游戏低时延为官方服务边缘 TCP 443 握手时延，受服务调度影响，不等同于游戏内 UDP 实测；常用服务与视频 / 直播 / 网页为 HTTPS HEAD 首包时延。\r\n");
+                sb.Append("安全：双栈与站点探测均使用 HTTPS / TLS 1.2+ 并校验证书；游戏低时延仅对官方服务 443 端口做 TCP 握手探测；仅访问公开接口，不上报设备信息。\r\n");
+                Clipboard.SetText(sb.ToString());
+                _diagCopied = true;
+                _diagCopiedSw.Restart();
+                Invalidate();
+            }
+            catch { }
+        }
+
+        private static string FamilyReportLine(DiagFamilyResult f, string label)
+        {
+            if (f == null || !f.Done) return "未完成";
+            if (!f.Supported)
+                return "未连通" + (string.IsNullOrEmpty(f.Error) ? "" : "（" + f.Error + "）");
+            string line = "已连通 · 地址 " + (string.IsNullOrEmpty(f.Ip) ? "未知" : f.Ip)
+                + " · " + (string.IsNullOrEmpty(f.Isp) ? "未知运营商" : f.Isp)
+                + " · " + (string.IsNullOrEmpty(f.Location) ? "未知归属地" : f.Location);
+            if (f.BestMs > 0)
+                line += " · " + DiagDelayText(f) + " · " + f.SuccessCount + "/" + f.SampleCount + " 次成功";
+            if (!string.IsNullOrEmpty(f.TargetHost)) line += " · 探测目标 " + f.TargetHost;
+            return line;
+        }
+
+        private DiagLowLatencyResult BestGameResult()
+        {
+            DualStackReport r = _diagReport;
+            if (r == null || r.LowLatency == null) return null;
+            DiagLowLatencyResult best = null;
+            for (int i = 0; i < r.LowLatency.Count; i++)
+            {
+                DiagLowLatencyResult s = r.LowLatency[i];
+                if (s == null || s.Category != "游戏" || !s.Done || s.SuccessCount <= 0 || s.BestMs <= 0) continue;
+                if (best == null || s.BestMs < best.BestMs) best = s;
+            }
+            return best;
+        }
+
+        private static string LowLatencyLine(DiagLowLatencyResult s)
+        {
+            if (s == null) return "";
+            string head = s.Category + " · " + s.Name + (string.IsNullOrEmpty(s.Host) ? "" : "（" + s.Host + "）") + "：";
+            if (!s.Done) return head + "未完成";
+            if (s.SuccessCount > 0 && s.BestMs > 0)
+            {
+                int loss = s.Attempts > 0 ? (int)Math.Round((s.Attempts - s.SuccessCount) * 100.0 / s.Attempts) : 0;
+                string line = head + "最快 " + s.BestMs.ToString("0.0") + " ms";
+                if (s.AvgMs > 0) line += " / 平均 " + s.AvgMs.ToString("0.0") + " ms";
+                if (s.JitterMs >= 0) line += " / 抖动 " + Math.Max(0, s.JitterMs).ToString("0.0") + " ms";
+                line += " / 失败 " + loss + "% · " + s.SuccessCount + "/" + s.Attempts + " 次成功";
+                return line;
+            }
+            return head + (string.IsNullOrEmpty(s.Error) ? "超时 / 不可达" : s.Error);
+        }
+
+        private string BestGameSummaryLine()
+        {
+            DiagLowLatencyResult g = BestGameResult();
+            if (g == null) return "";
+            string rating; Color color; int bars;
+            GameRating(g.BestMs, g.SuccessCount, out rating, out color, out bars);
+            return "游戏低时延：" + g.Name + " " + g.BestMs.ToString("0.0") + " ms（" + rating + "，TCP 443 握手）\r\n";
         }
 
         // ------------------------------------------------------------------ 绘制基础
@@ -929,6 +1196,18 @@ namespace PeripheralBattery
                 g.FillRectangle(wash, 12f, 12f, W - 24f, H - 24f);
 
             DrawHeader(g);
+            if (_pageDiag)
+            {
+                DrawDiagPage(g);
+                DrawDiagFooter(g);
+                return;
+            }
+            if (_pageLow)
+            {
+                DrawLowLatencyPage(g);
+                DrawDiagFooter(g);
+                return;
+            }
             DrawDashboard(g);
             DrawCharts(g);
             DrawEstimate(g);
@@ -954,8 +1233,17 @@ namespace PeripheralBattery
                 g.DrawLine(wp, cx, cy, cx + 7f, cy - 7f);
                 using (SolidBrush dot = new SolidBrush(Color.White)) g.FillEllipse(dot, cx - 2.6f, cy - 2.6f, 5.2f, 5.2f);
             }
-            DrawEllipsis(g, "网络测速", _fTitle, Ink, new RectangleF(74f, 10f, W - 150f, 26f), StringAlignment.Near);
-            DrawEllipsis(g, "掌外自研多线程测速引擎 · 信通院官方 + 测速网多节点 · 自动优选最优节点", _fSub, Muted, new RectangleF(75f, 36f, W - 150f, 18f), StringAlignment.Near);
+            DrawEllipsis(g, "网络测速", _fTitle, Ink, new RectangleF(74f, 10f, W - 160f, 26f), StringAlignment.Near);
+            string subTitle = _pageLow
+                ? "游戏 / 视频 / 直播 / 网页低时延 · TCP 握手与 HTTPS 首包"
+                : (_pageDiag
+                    ? "IPv4 / IPv6 双栈检测 · 连接质量评分 · 延迟对比 · 常用服务时延"
+                    : "自研多线程测速引擎 · 信通院官方 + 测速网多节点 · 自动优选最优节点");
+            DrawEllipsis(g, subTitle, _fSub, Muted, new RectangleF(75f, 36f, SpeedTabRect.X - 86f, 18f), StringAlignment.Near);
+
+            DrawHeaderTab(g, SpeedTabRect, "测速", "tab:0", !_pageDiag && !_pageLow);
+            DrawHeaderTab(g, DiagTabRect, "双栈检测", "tab:1", _pageDiag);
+            DrawHeaderTab(g, LowTabRect, "低时延", "tab:2", _pageLow);
 
             bool hov = _hoverKey == "close" || _pressedKey == "close";
             RectangleF cr = CloseRect;
@@ -1462,17 +1750,797 @@ namespace PeripheralBattery
             using (SolidBrush sep = new SolidBrush(Color.FromArgb(40, 100, 116, 139)))
                 g.FillRectangle(sep, sx - 10f, card.Y + 12f, 1f, card.Height - 24f);
             using (SolidBrush hb = new SolidBrush(Ink))
-                g.DrawString("安全与选点", _fTinyB, hb, new PointF(sx, card.Y + 10f));
-            DrawBadgeLine(g, sx, card.Y + 27f, Color.FromArgb(255, 22, 163, 74), "节点：官方优先 + 测速网多节点");
-            DrawBadgeLine(g, sx, card.Y + 46f, Color.FromArgb(255, 37, 99, 235), "传输：HTTPS / TLS 1.2+ 加密");
-            DrawBadgeLine(g, sx, card.Y + 65f, Color.FromArgb(255, 124, 58, 237), "加密：AES/HMAC · AES-256 缓存");
-            DrawEllipsis(g, "仅公开测速节点 · 校验节点合法性", _fTiny, Muted, new RectangleF(sx + 11f, card.Y + 85f, 190f, 14f), StringAlignment.Near);
+                g.DrawString("安全与选点", _fTinyB, hb, new PointF(sx, card.Y + 7f));
+            DrawBadgeLine(g, sx, card.Y + 22f, Color.FromArgb(255, 22, 163, 74), "节点：官方优先 + 测速网多节点");
+            DrawBadgeLine(g, sx, card.Y + 39f, Color.FromArgb(255, 37, 99, 235), "控制接口：HTTPS/TLS 1.2+ + HMAC");
+            DrawBadgeLine(g, sx, card.Y + 56f, Color.FromArgb(255, 14, 165, 233), "双栈/站点：HTTPS/TLS 证书校验");
+            DrawBadgeLine(g, sx, card.Y + 73f, Color.FromArgb(255, 124, 58, 237), "本机历史：AES-256 + HMAC 校验");
+            DrawEllipsis(g, "仅公开接口 · 不上报结果或设备信息", _fTiny, Muted, new RectangleF(sx + 11f, card.Y + 91f, 192f, 14f), StringAlignment.Near);
         }
 
         private void DrawBadgeLine(Graphics g, float x, float y, Color dotColor, string text)
         {
             using (SolidBrush db = new SolidBrush(dotColor)) g.FillEllipse(db, x, y + 4f, 6f, 6f);
             DrawEllipsis(g, text, _fTiny, SoftInk, new RectangleF(x + 11f, y - 2f, 190f, 17f), StringAlignment.Near);
+        }
+
+        // ------------------------------------------------------------------ 双栈检测页面绘制
+
+        private void DrawHeaderTab(Graphics g, RectangleF r, string text, string key, bool selected)
+        {
+            bool hover = _hoverKey == key || _pressedKey == key;
+            RectangleF rr = _pressedKey == key ? new RectangleF(r.X, r.Y + 1f, r.Width, r.Height - 1f) : r;
+            using (GraphicsPath gp = GlassUi.Round(rr, rr.Height / 2f))
+            {
+                if (selected)
+                {
+                    using (LinearGradientBrush b = new LinearGradientBrush(rr,
+                        Lighten(Accent, hover ? 0.14f : 0.04f), Color.FromArgb(255, 14, 165, 233), 45f))
+                        g.FillPath(b, gp);
+                }
+                else
+                {
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(hover ? 225 : 145, 255, 255, 255))) g.FillPath(b, gp);
+                    using (Pen p = new Pen(Color.FromArgb(115, 100, 116, 139), 1f)) g.DrawPath(p, gp);
+                }
+            }
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush tb = new SolidBrush(selected ? Color.White : SoftInk))
+                g.DrawString(text, _fSmallB, tb, rr, sf);
+        }
+
+        private static Color DiagScoreColor(int score)
+        {
+            if (score < 0) return Color.FromArgb(148, 163, 184);
+            if (score >= 90) return Color.FromArgb(255, 22, 163, 74);
+            if (score >= 75) return Color.FromArgb(255, 37, 110, 235);
+            if (score >= 60) return Color.FromArgb(255, 217, 119, 6);
+            if (score >= 40) return Color.FromArgb(255, 234, 88, 12);
+            return Color.FromArgb(255, 220, 38, 38);
+        }
+
+        private void DrawDiagPage(Graphics g)
+        {
+            float gap = 10f;
+            float cw = (W - 48f - gap) / 2f;
+            DiagFamilyResult v4 = _diagReport != null ? _diagReport.IPv4 : null;
+            DiagFamilyResult v6 = _diagReport != null ? _diagReport.IPv6 : null;
+            DrawDiagFamilyCard(g, new RectangleF(24f, 68f, cw, 150f), false, v4);
+            DrawDiagFamilyCard(g, new RectangleF(24f + cw + gap, 68f, cw, 150f), true, v6);
+            DrawDiagBanner(g, new RectangleF(24f, 228f, W - 48f, 56f));
+            DrawDiagScoreCard(g, new RectangleF(24f, 294f, 300f, 200f));
+            DrawDiagCompareCard(g, new RectangleF(334f, 294f, W - 24f - 334f, 200f));
+            DrawDiagServicesCard(g, new RectangleF(24f, 504f, W - 48f, 132f));
+        }
+
+        private void DrawDiagFamilyCard(Graphics g, RectangleF card, bool v6, DiagFamilyResult f)
+        {
+            Color accent = v6 ? V6Color : V4Color;
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush dot = new SolidBrush(accent)) g.FillEllipse(dot, card.X + 18f, card.Y + 16f, 7f, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString((v6 ? "IPv6" : "IPv4") + " 连通性", _fH2, tb, new PointF(card.X + 31f, card.Y + 8f));
+
+            bool idle = _diagReport == null && !_diagRunning;
+            bool pending = _diagRunning && (f == null || !f.Done);
+            bool stopped = !_diagRunning && !idle && (f == null || !f.Done);
+            bool supported = f != null && f.Done && f.Supported;
+            string badge;
+            Color bc, bbg;
+            if (idle) { badge = "待检测"; bc = Muted; bbg = Color.FromArgb(30, 100, 116, 139); }
+            else if (pending) { badge = "检测中"; bc = AccentDeep; bbg = Color.FromArgb(34, Accent); }
+            else if (supported) { badge = "支持"; bc = Color.FromArgb(255, 21, 128, 61); bbg = Color.FromArgb(38, 22, 163, 74); }
+            else if (stopped) { badge = "已停止"; bc = Muted; bbg = Color.FromArgb(30, 100, 116, 139); }
+            else { badge = "不支持"; bc = Color.FromArgb(255, 185, 28, 28); bbg = Color.FromArgb(32, 220, 38, 38); }
+
+            RectangleF chip = new RectangleF(card.Right - 18f - 62f, card.Y + 10f, 62f, 22f);
+            using (GraphicsPath cgp = GlassUi.Round(chip, 11f))
+            using (SolidBrush cbg = new SolidBrush(bbg))
+                g.FillPath(cbg, cgp);
+            using (StringFormat csf = CenterFormat(true))
+            using (SolidBrush ctb = new SolidBrush(bc))
+                g.DrawString(badge, _fTinyB, ctb, chip, csf);
+
+            using (SolidBrush sep = new SolidBrush(Color.FromArgb(36, 100, 116, 139)))
+                g.FillRectangle(sep, card.X + 18f, card.Y + 37f, card.Width - 36f, 1f);
+
+            string addr, isp, loc, delay;
+            if (idle)
+            {
+                addr = "等待检测"; isp = "—"; loc = "—"; delay = "—";
+            }
+            else if (pending)
+            {
+                addr = "检测中…"; isp = "检测中…"; loc = "检测中…"; delay = "正在探测多个目标并优选最快线路…";
+            }
+            else if (supported)
+            {
+                addr = string.IsNullOrEmpty(f.Ip) ? "未知" : f.Ip;
+                isp = string.IsNullOrEmpty(f.Isp) ? "未知" : f.Isp;
+                loc = string.IsNullOrEmpty(f.Location) ? "未知" : f.Location;
+                delay = f.BestMs > 0 ? DiagDelayText(f) : "采样不可用";
+            }
+            else if (stopped)
+            {
+                addr = "未完成"; isp = "未完成"; loc = "未完成"; delay = "未完成检测";
+            }
+            else
+            {
+                addr = "未检测到 " + (v6 ? "IPv6" : "IPv4") + " 地址";
+                isp = "—"; loc = "—"; delay = "不可达";
+            }
+            DrawDiagInfoRow(g, card, 44f, "地址", addr, supported, true);
+            DrawDiagInfoRow(g, card, 71f, "运营商", isp, supported, false);
+            DrawDiagInfoRow(g, card, 98f, "归属地", loc, supported, false);
+            DrawDiagInfoRow(g, card, 125f, "延迟", delay, supported && f.BestMs > 0, false);
+        }
+
+        private void DrawDiagInfoRow(Graphics g, RectangleF card, float offsetY, string label, string value, bool highlight, bool bold)
+        {
+            float y = card.Y + offsetY;
+            using (SolidBrush lb = new SolidBrush(Muted))
+                g.DrawString(label, _fTiny, lb, new PointF(card.X + 18f, y + 2f));
+            Font vf = bold ? _fSmallB : _fSmall;
+            Color vc = highlight ? SoftInk : (value == "—" || value.IndexOf("未检测", StringComparison.Ordinal) >= 0 ? Muted : SoftInk);
+            DrawEllipsis(g, value, vf, vc, new RectangleF(card.X + 66f, y - 1f, card.Width - 66f - 16f, 19f), StringAlignment.Near);
+        }
+
+        private void DrawDiagBanner(Graphics g, RectangleF r)
+        {
+            GlassUi.DrawGlassPanel(g, r, 16f, 176, 136, Color.White, true, 52, 6f);
+            using (GraphicsPath gp = GlassUi.Round(new RectangleF(r.X + 1f, r.Y + 1f, r.Width - 2f, r.Height - 2f), 15f))
+            using (LinearGradientBrush tint = new LinearGradientBrush(r,
+                Color.FromArgb(34, Accent), Color.FromArgb(20, Color.FromArgb(6, 182, 212)), 0f))
+                g.FillPath(tint, gp);
+
+            bool has = _diagReport != null && _diagReport.FamiliesDone;
+            string type, detail;
+            if (has)
+            {
+                type = _diagReport.ConnectionType;
+                detail = _diagReport.ConnectionDetail;
+                if (_diagReport.Cancelled)
+                {
+                    type = "检测已停止 · " + type;
+                    detail = "点击「重新检测」继续完整检测";
+                }
+            }
+            else if (_diagRunning)
+            {
+                type = "正在检测 IPv4 / IPv6 双栈连通性…";
+                detail = _diagStopRequested ? "正在停止检测" : _diagStatus;
+            }
+            else if (_diagReport != null && _diagReport.Cancelled)
+            {
+                type = "检测已停止";
+                detail = "点击「重新检测」继续";
+            }
+            else if (_diagError.Length > 0)
+            {
+                type = "检测失败";
+                detail = _diagError;
+            }
+            else
+            {
+                type = "等待检测";
+                detail = "点击「开始检测」";
+            }
+
+            using (SolidBrush lb = new SolidBrush(Muted))
+                g.DrawString("连接类型" + (string.IsNullOrEmpty(_networkName) ? "" : " · " + _networkName), _fTiny, lb, new PointF(r.X + 18f, r.Y + 5f));
+            string main = type + (string.IsNullOrEmpty(detail) ? "" : " · " + detail);
+            DrawEllipsis(g, main, _fMetricSmall, has ? Ink : SoftInk,
+                new RectangleF(r.X + 18f, r.Y + 18f, r.Width - 18f - 202f, 26f), StringAlignment.Near);
+
+            RectangleF pill = new RectangleF(r.Right - 18f - 184f, r.Y + 14f, 184f, 26f);
+            using (GraphicsPath pp = GlassUi.Round(pill, 13f))
+            using (SolidBrush pb = new SolidBrush(Color.FromArgb(42, 22, 163, 74)))
+                g.FillPath(pb, pp);
+            using (SolidBrush pd = new SolidBrush(Color.FromArgb(255, 22, 163, 74)))
+                g.FillEllipse(pd, pill.X + 11f, pill.Y + 10f, 6f, 6f);
+            using (StringFormat psf = CenterFormat(true))
+            using (SolidBrush ptb = new SolidBrush(Color.FromArgb(255, 21, 128, 61)))
+                g.DrawString("HTTPS / TLS 1.2+ · 证书校验", _fTinyB, ptb, new RectangleF(pill.X + 16f, pill.Y, pill.Width - 22f, pill.Height), psf);
+
+            if (_diagRunning)
+            {
+                RectangleF track = new RectangleF(r.X + 18f, r.Bottom - 7f, r.Width - 36f, 3f);
+                using (GraphicsPath tg = GlassUi.Round(track, 1.5f))
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(38, 100, 116, 139)))
+                    g.FillPath(tb, tg);
+                int pct = _diagReport != null ? (int)Math.Max(0, Math.Min(100, _diagReport.Progress)) : 2;
+                if (pct > 0)
+                {
+                    RectangleF fill = new RectangleF(track.X, track.Y, Math.Max(3f, track.Width * pct / 100f), track.Height);
+                    using (GraphicsPath fg = GlassUi.Round(fill, 1.5f))
+                    using (LinearGradientBrush fb = new LinearGradientBrush(fill,
+                        Accent, Color.FromArgb(255, 6, 182, 212), 0f))
+                        g.FillPath(fb, fg);
+                }
+            }
+        }
+
+        private void DrawDiagScoreCard(Graphics g, RectangleF card)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("连接质量评分", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "满分 100", _fTiny, Muted, new RectangleF(card.Right - 92f, card.Y + 11f, 74f, 16f), StringAlignment.Far);
+
+            DualStackReport rep = _diagReport;
+            bool has = rep != null && rep.FamiliesDone;
+            bool pending = _diagRunning && !has;
+            int score = has ? rep.Score : -1;
+            Color sc = DiagScoreColor(score);
+            float cx = card.X + card.Width / 2f, cy = card.Y + 82f, rad = 44f;
+            using (Pen track = new Pen(Color.FromArgb(40, 100, 116, 139), 9f))
+            {
+                track.StartCap = LineCap.Round; track.EndCap = LineCap.Round;
+                g.DrawArc(track, cx - rad, cy - rad, rad * 2f, rad * 2f, 135f, 270f);
+            }
+            if (has)
+            {
+                using (Pen arc = new Pen(sc, 9f))
+                {
+                    arc.StartCap = LineCap.Round; arc.EndCap = LineCap.Round;
+                    float sweep = Math.Max(3f, 270f * Math.Max(0, Math.Min(100, score)) / 100f);
+                    g.DrawArc(arc, cx - rad, cy - rad, rad * 2f, rad * 2f, 135f, sweep);
+                }
+            }
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush nb = new SolidBrush(has ? Ink : Color.FromArgb(160, 100, 116, 139)))
+                g.DrawString(has ? score.ToString() : "--", _fGauge, nb, new RectangleF(cx - 48f, cy - 24f, 96f, 36f), sf);
+            using (StringFormat sf = CenterFormat(true))
+            using (SolidBrush sb = new SolidBrush(Muted))
+                g.DrawString("分", _fTiny, sb, new RectangleF(cx - 20f, cy + 9f, 40f, 16f), sf);
+
+            string level;
+            Color lc, lbg;
+            if (has)
+            {
+                level = string.IsNullOrEmpty(rep.ScoreLevel) ? "—" : rep.ScoreLevel;
+                lc = DiagScoreColor(score);
+                lbg = Color.FromArgb(30, lc);
+            }
+            else if (pending)
+            {
+                level = "检测中"; lc = AccentDeep; lbg = Color.FromArgb(32, Accent);
+            }
+            else if (rep != null && rep.Cancelled)
+            {
+                level = "已停止"; lc = Muted; lbg = Color.FromArgb(30, 100, 116, 139);
+            }
+            else
+            {
+                level = "待检测"; lc = Muted; lbg = Color.FromArgb(30, 100, 116, 139);
+            }
+            RectangleF lchip = new RectangleF(cx - 34f, card.Y + 137f, 68f, 22f);
+            using (GraphicsPath lgp = GlassUi.Round(lchip, 11f))
+            using (SolidBrush lbg2 = new SolidBrush(lbg))
+                g.FillPath(lbg2, lgp);
+            using (StringFormat lsf = CenterFormat(true))
+            using (SolidBrush ltb = new SolidBrush(lc))
+                g.DrawString(level, _fTinyB, ltb, lchip, lsf);
+
+            string note;
+            if (has) note = string.IsNullOrEmpty(rep.ScoreNote) ? "按最快延迟与协议完整度综合计算。" : rep.ScoreNote;
+            else if (pending) note = "正在测量 IPv4 / IPv6 最快延迟与协议完整度…";
+            else note = "按最快延迟与协议完整度计算，单栈扣 12 分。";
+            using (StringFormat nf = new StringFormat())
+            {
+                nf.Alignment = StringAlignment.Center;
+                nf.LineAlignment = StringAlignment.Center;
+                using (SolidBrush nbr = new SolidBrush(Muted))
+                    g.DrawString(note, _fTiny, nbr, new RectangleF(card.X + 14f, card.Y + 163f, card.Width - 28f, 32f), nf);
+            }
+        }
+
+        private void DrawDiagCompareCard(Graphics g, RectangleF card)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("IPv4 / IPv6 延迟对比", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "复用 HTTPS 连接 · 最快延迟越低越好", _fTiny, Muted,
+                new RectangleF(card.X + 190f, card.Y + 11f, card.Width - 208f, 16f), StringAlignment.Far);
+
+            DiagFamilyResult f4 = _diagReport != null ? _diagReport.IPv4 : null;
+            DiagFamilyResult f6 = _diagReport != null ? _diagReport.IPv6 : null;
+            double max = 0;
+            if (f4 != null && f4.Supported && f4.BestMs > max) max = f4.BestMs;
+            if (f6 != null && f6.Supported && f6.BestMs > max) max = f6.BestMs;
+            if (max <= 0) max = 1;
+            DrawDiagCompareRow(g, new RectangleF(card.X + 18f, card.Y + 42f, card.Width - 36f, 64f), "IPv4", V4Color, f4, max);
+            DrawDiagCompareRow(g, new RectangleF(card.X + 18f, card.Y + 108f, card.Width - 36f, 64f), "IPv6", V6Color, f6, max);
+            DrawEllipsis(g, "评分：最快延迟 × 0.8 扣分（最高 88 分），单栈再扣 12 分", _fTiny, Muted,
+                new RectangleF(card.X + 18f, card.Y + 176f, card.Width - 36f, 16f), StringAlignment.Near);
+        }
+
+        private void DrawDiagCompareRow(Graphics g, RectangleF r, string label, Color color, DiagFamilyResult f, double max)
+        {
+            bool pending = _diagRunning && (f == null || !f.Done);
+            bool stopped = !_diagRunning && _diagReport != null && !_diagReport.Cancelled && (f == null || !f.Done);
+            bool ok = f != null && f.Done && f.Supported && f.BestMs > 0;
+            using (SolidBrush dot = new SolidBrush(color)) g.FillEllipse(dot, r.X, r.Y + 8f, 6f, 6f);
+            using (SolidBrush lb = new SolidBrush(Ink))
+                g.DrawString(label, _fSmallB, lb, new PointF(r.X + 11f, r.Y + 1f));
+
+            string valText;
+            Color valColor;
+            if (ok) { valText = f.BestMs.ToString("0.0") + " ms"; valColor = color; }
+            else if (pending) { valText = "检测中…"; valColor = Muted; }
+            else if (stopped) { valText = "未完成"; valColor = Muted; }
+            else { valText = "不支持"; valColor = Muted; }
+            using (SolidBrush vb = new SolidBrush(valColor))
+                g.DrawString(valText, ok ? _fMetricSmall : _fSmallB, vb, new PointF(r.X + 54f, r.Y - 1f));
+
+            string detail;
+            if (ok) detail = "平均 " + f.AvgMs.ToString("0.0") + " ms · 抖动 " + Math.Max(0, f.JitterMs).ToString("0.0") + " ms · " + f.SuccessCount + "/" + f.SampleCount + " 成功";
+            else if (pending) detail = "正在探测候选目标并优选最快线路…";
+            else if (stopped) detail = "检测已停止";
+            else if (f != null && f.Done && !f.Supported && !string.IsNullOrEmpty(f.Error)) detail = f.Error;
+            else detail = "等待检测";
+            DrawEllipsis(g, detail, _fTiny, Muted, new RectangleF(r.X + 160f, r.Y + 4f, r.Width - 160f, 17f), StringAlignment.Far);
+
+            RectangleF track = new RectangleF(r.X + 54f, r.Y + 26f, r.Width - 54f, 11f);
+            using (GraphicsPath tg = GlassUi.Round(track, 5.5f))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(38, 100, 116, 139)))
+                g.FillPath(tb, tg);
+            if (ok)
+            {
+                float ratio = (float)Math.Max(0, Math.Min(1.0, f.BestMs / max));
+                float fw = Math.Max(18f, track.Width * ratio);
+                RectangleF fill = new RectangleF(track.X, track.Y, Math.Min(track.Width, fw), track.Height);
+                using (GraphicsPath fg = GlassUi.Round(fill, 5.5f))
+                using (LinearGradientBrush fb = new LinearGradientBrush(fill,
+                    Lighten(color, 0.34f), color, 0f))
+                    g.FillPath(fb, fg);
+            }
+
+            string sub;
+            if (ok)
+            {
+                sub = "探测目标 " + (string.IsNullOrEmpty(f.TargetHost) ? "公开 HTTPS 接口" : f.TargetHost) + " · 1 次预热 + " + f.SampleCount + " 次复用连接采样";
+            }
+            else if (pending) sub = "并行探测多个 IPv4 / IPv6 专用目标，强制使用对应协议族";
+            else if (stopped) sub = "点击「重新检测」重新测量";
+            else if (f != null && f.Done && !f.Supported) sub = "未检测到 " + label + " 公网连通性";
+            else sub = "点击「开始检测」测量 IPv4 / IPv6 连通性与延迟";
+            DrawEllipsis(g, sub, _fTiny, Muted, new RectangleF(r.X + 54f, r.Y + 43f, r.Width - 54f, 16f), StringAlignment.Near);
+        }
+
+        private static void ServiceRating(double best, int success, out string text, out Color color, out int bars)
+        {
+            if (success <= 0 || best <= 0)
+            {
+                text = "超时";
+                color = Color.FromArgb(255, 185, 28, 28);
+                bars = 0;
+                return;
+            }
+            if (best < 50) { text = "优秀"; color = Color.FromArgb(255, 21, 128, 61); bars = 4; }
+            else if (best < 100) { text = "良好"; color = Color.FromArgb(255, 37, 110, 235); bars = 3; }
+            else if (best < 200) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); bars = 2; }
+            else { text = "较慢"; color = Color.FromArgb(255, 220, 38, 38); bars = 1; }
+        }
+
+        private void DrawDiagServicesCard(Graphics g, RectangleF card)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("常用服务时延", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "腾讯 / 百度 / 抖音 / 淘宝 · HTTPS HEAD 3 次取最快", _fTiny, Muted,
+                new RectangleF(card.X + 150f, card.Y + 11f, card.Width - 168f, 16f), StringAlignment.Far);
+
+            string[] defaultNames = new string[] { "腾讯", "百度", "抖音", "淘宝" };
+            string[] defaultHosts = new string[] { "game.qq.com", "www.baidu.com", "lf1-cdn-tos.bytegoofy.com", "www.taobao.com" };
+            float gap = 8f;
+            float x = card.X + 18f, y = card.Y + 34f;
+            float h = card.Height - 34f - 12f;
+            float w = (card.Width - 36f - 3f * gap) / 4f;
+            for (int i = 0; i < 4; i++)
+            {
+                DiagServiceResult s = _diagReport != null && _diagReport.Services != null && i < _diagReport.Services.Count
+                    ? _diagReport.Services[i] : null;
+                string name = s != null && !string.IsNullOrEmpty(s.Name) ? s.Name : defaultNames[i];
+                string host = s != null && !string.IsNullOrEmpty(s.Host) ? s.Host : defaultHosts[i];
+                bool pending = _diagRunning && (s == null || !s.Done);
+                bool idle = _diagReport == null && !_diagRunning;
+                bool stopped = !_diagRunning && !idle && (s == null || !s.Done);
+                bool done = s != null && s.Done;
+                int success = done ? s.SuccessCount : 0;
+                double best = done ? s.BestMs : -1;
+                string ratingText; Color ratingColor; int bars;
+                ServiceRating(best, success, out ratingText, out ratingColor, out bars);
+
+                RectangleF col = new RectangleF(x + i * (w + gap), y, w, h);
+                using (GraphicsPath gp = GlassUi.Round(col, 12f))
+                {
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(96, 255, 255, 255))) g.FillPath(bg, gp);
+                    using (Pen bp = new Pen(Color.FromArgb(45, 100, 116, 139), 1f)) g.DrawPath(bp, gp);
+                }
+                using (SolidBrush nb = new SolidBrush(Ink))
+                    g.DrawString(name, _fSmallB, nb, new PointF(col.X + 12f, col.Y + 7f));
+                DrawEllipsis(g, host, _fTiny, Muted, new RectangleF(col.X + 46f, col.Y + 8f, col.Width - 46f - 40f, 16f), StringAlignment.Far);
+
+                // 信号格
+                float baseLine = col.Y + 24f;
+                float barsLeft = col.Right - 12f - 25f;
+                for (int b = 0; b < 4; b++)
+                {
+                    float bh = 5f + b * 3f;
+                    RectangleF br = new RectangleF(barsLeft + b * 7f, baseLine - bh, 4f, bh);
+                    using (SolidBrush bb = new SolidBrush(b < bars && done ? ratingColor : Color.FromArgb(48, 100, 116, 139)))
+                        g.FillRectangle(bb, br);
+                }
+
+                if (done && success > 0 && best > 0)
+                {
+                    string val = best >= 100 ? best.ToString("0") : best.ToString("0.0");
+                    using (SolidBrush vb = new SolidBrush(Ink))
+                        g.DrawString(val, _fEstimate, vb, new PointF(col.X + 12f, col.Y + 25f));
+                    float tw = 0;
+                    try { tw = g.MeasureString(val, _fEstimate).Width; } catch { tw = 38f; }
+                    using (SolidBrush ub = new SolidBrush(ratingColor))
+                        g.DrawString("ms", _fUnit, ub, new PointF(col.X + 15f + Math.Min(tw, col.Width - 44f), col.Y + 38f));
+                    DrawEllipsis(g, ratingText + " · " + success + "/" + s.Attempts + " 成功", _fTiny, ratingColor,
+                        new RectangleF(col.X + 12f, col.Y + 61f, col.Width - 24f, 16f), StringAlignment.Near);
+                }
+                else
+                {
+                    string state = idle ? "待检测" : (pending ? "检测中…" : (stopped ? "未完成" : "超时"));
+                    using (SolidBrush sb = new SolidBrush(Color.FromArgb(160, 100, 116, 139)))
+                        g.DrawString(state, _fSmallB, sb, new PointF(col.X + 12f, col.Y + 29f));
+                    string sub = idle ? "点击开始检测" : (pending ? "HTTPS HEAD 探测中" : (stopped ? "检测已停止" : "3 次均超时 / 不可达"));
+                    DrawEllipsis(g, sub, _fTiny, Muted, new RectangleF(col.X + 12f, col.Y + 61f, col.Width - 24f, 16f), StringAlignment.Near);
+                }
+            }
+        }
+
+        private static void GameRating(double best, int success, out string text, out Color color, out int bars)
+        {
+            if (success <= 0 || best <= 0)
+            {
+                text = "超时";
+                color = Color.FromArgb(255, 220, 38, 38);
+                bars = 0;
+                return;
+            }
+            if (best < 30) { text = "电竞级"; color = Color.FromArgb(255, 21, 128, 61); bars = 4; }
+            else if (best < 60) { text = "流畅"; color = Color.FromArgb(255, 37, 110, 235); bars = 3; }
+            else if (best < 100) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); bars = 2; }
+            else { text = "偏高"; color = Color.FromArgb(255, 220, 38, 38); bars = 1; }
+        }
+
+        private static void ScenarioRating(double best, int success, out string text, out Color color, out int bars)
+        {
+            if (success <= 0 || best <= 0)
+            {
+                text = "超时";
+                color = Color.FromArgb(255, 220, 38, 38);
+                bars = 0;
+                return;
+            }
+            if (best < 50) { text = "极速"; color = Color.FromArgb(255, 21, 128, 61); bars = 4; }
+            else if (best < 100) { text = "流畅"; color = Color.FromArgb(255, 37, 110, 235); bars = 3; }
+            else if (best < 200) { text = "一般"; color = Color.FromArgb(255, 217, 119, 6); bars = 2; }
+            else { text = "偏高"; color = Color.FromArgb(255, 220, 38, 38); bars = 1; }
+        }
+
+        private bool HasAnyLowLatencyDone()
+        {
+            DualStackReport r = _diagReport;
+            if (r == null || r.LowLatency == null) return false;
+            for (int i = 0; i < r.LowLatency.Count; i++)
+                if (r.LowLatency[i] != null && r.LowLatency[i].Done) return true;
+            return false;
+        }
+
+        private DiagLowLatencyResult LowResultFor(string category, string name)
+        {
+            DualStackReport r = _diagReport;
+            if (r == null || r.LowLatency == null) return null;
+            for (int i = 0; i < r.LowLatency.Count; i++)
+            {
+                DiagLowLatencyResult s = r.LowLatency[i];
+                if (s == null) continue;
+                if (s.Category == category && s.Name == name) return s;
+            }
+            return null;
+        }
+
+        private void DrawLowLatencyPage(Graphics g)
+        {
+            DrawLowLatencyBanner(g, new RectangleF(24f, 68f, W - 48f, 56f));
+            DrawGamesCard(g, new RectangleF(24f, 134f, W - 48f, 240f));
+            DrawScenariosCard(g, new RectangleF(24f, 384f, W - 48f, 230f));
+        }
+
+        private void DrawLowLatencyBanner(Graphics g, RectangleF r)
+        {
+            GlassUi.DrawGlassPanel(g, r, 16f, 176, 136, Color.White, true, 52, 6f);
+            using (GraphicsPath gp = GlassUi.Round(new RectangleF(r.X + 1f, r.Y + 1f, r.Width - 2f, r.Height - 2f), 15f))
+            using (LinearGradientBrush tint = new LinearGradientBrush(r,
+                Color.FromArgb(34, Accent), Color.FromArgb(22, Color.FromArgb(124, 58, 237)), 0f))
+                g.FillPath(tint, gp);
+
+            DiagLowLatencyResult best = BestGameResult();
+            string type, detail;
+            string bestRating = "";
+            if (best != null)
+            {
+                Color bc; int bb;
+                GameRating(best.BestMs, best.SuccessCount, out bestRating, out bc, out bb);
+            }
+            if (_diagRunning)
+            {
+                type = _diagStopRequested ? "正在停止检测…" : "正在测量游戏与视频 / 直播 / 网页低时延…";
+                detail = best != null
+                    ? "当前最快游戏：" + best.Name + " " + best.BestMs.ToString("0.0") + " ms"
+                    : (_diagReport != null && !_diagReport.FamiliesDone ? _diagStatus : "TCP 443 握手与 HTTPS 首包采样中");
+            }
+            else if (_diagReport != null && _diagReport.Cancelled)
+            {
+                type = "检测已停止";
+                detail = best != null
+                    ? "当前已测最快：" + best.Name + " " + best.BestMs.ToString("0.0") + " ms · 点击「重新检测」继续"
+                    : "点击「重新检测」继续完整检测";
+            }
+            else if (best != null)
+            {
+                type = "最快游戏线路：" + best.Name + " " + best.BestMs.ToString("0.0") + " ms（" + bestRating + "）";
+                detail = "TCP 443 握手 5 次采样";
+            }
+            else if (_diagError.Length > 0)
+            {
+                type = "检测失败";
+                detail = _diagError;
+            }
+            else if (_diagReport != null && _diagReport.LowLatencyDone)
+            {
+                type = "未检测到可用游戏线路";
+                detail = "请检查网络连接，或确认防火墙未拦截 443 端口";
+            }
+            else
+            {
+                type = "等待检测";
+                detail = "点击「开始检测」测量游戏与视频 / 直播 / 网页低时延";
+            }
+
+            using (SolidBrush lb = new SolidBrush(Muted))
+                g.DrawString("低时延场景" + (string.IsNullOrEmpty(_networkName) ? "" : " · " + _networkName), _fTiny, lb, new PointF(r.X + 18f, r.Y + 5f));
+            string main = type + (string.IsNullOrEmpty(detail) ? "" : " · " + detail);
+            DrawEllipsis(g, main, _fMetricSmall, best != null && !_diagRunning && !(_diagReport != null && _diagReport.Cancelled) ? Ink : SoftInk,
+                new RectangleF(r.X + 18f, r.Y + 18f, r.Width - 18f - 202f, 26f), StringAlignment.Near);
+
+            RectangleF pill = new RectangleF(r.Right - 18f - 188f, r.Y + 14f, 188f, 26f);
+            using (GraphicsPath pp = GlassUi.Round(pill, 13f))
+            using (SolidBrush pb = new SolidBrush(Color.FromArgb(42, 22, 163, 74)))
+                g.FillPath(pb, pp);
+            using (SolidBrush pd = new SolidBrush(Color.FromArgb(255, 22, 163, 74)))
+                g.FillEllipse(pd, pill.X + 11f, pill.Y + 10f, 6f, 6f);
+            using (StringFormat psf = CenterFormat(true))
+            using (SolidBrush ptb = new SolidBrush(Color.FromArgb(255, 21, 128, 61)))
+                g.DrawString("TCP 443 握手 · HTTPS 证书校验", _fTinyB, ptb, new RectangleF(pill.X + 16f, pill.Y, pill.Width - 22f, pill.Height), psf);
+
+            if (_diagRunning)
+            {
+                RectangleF track = new RectangleF(r.X + 18f, r.Bottom - 7f, r.Width - 36f, 3f);
+                using (GraphicsPath tg = GlassUi.Round(track, 1.5f))
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(38, 100, 116, 139)))
+                    g.FillPath(tb, tg);
+                int pct = _diagReport != null ? (int)Math.Max(0, Math.Min(100, _diagReport.Progress)) : 2;
+                if (pct > 0)
+                {
+                    RectangleF fill = new RectangleF(track.X, track.Y, Math.Max(3f, track.Width * pct / 100f), track.Height);
+                    using (GraphicsPath fg = GlassUi.Round(fill, 1.5f))
+                    using (LinearGradientBrush fb = new LinearGradientBrush(fill,
+                        Accent, Color.FromArgb(255, 6, 182, 212), 0f))
+                        g.FillPath(fb, fg);
+                }
+            }
+        }
+
+        private void DrawGamesCard(Graphics g, RectangleF card)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("热门游戏线路时延", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "官方服务边缘 TCP 443 握手 · 5 次采样 · 电竞级 <30ms", _fTiny, Muted,
+                new RectangleF(card.X + 178f, card.Y + 11f, card.Width - 196f, 16f), StringAlignment.Far);
+
+            string[] names = new string[] { "王者荣耀", "和平精英", "英雄联盟", "原神", "永劫无间", "梦幻西游" };
+            string[] hosts = new string[] { "pvp.qq.com", "gp.qq.com", "lol.qq.com", "ys.mihoyo.com", "www.yjwujian.cn", "xyq.163.com" };
+            float gap = 8f;
+            float x = card.X + 18f, y = card.Y + 38f;
+            float availW = card.Width - 36f;
+            float availH = card.Height - 38f - 12f;
+            float w = (availW - 2f * gap) / 3f;
+            float h = (availH - gap) / 2f;
+
+            bool idle = _diagReport == null && !_diagRunning;
+            bool cancelled = _diagReport != null && _diagReport.Cancelled;
+            for (int i = 0; i < 6; i++)
+            {
+                DiagLowLatencyResult s = _diagReport != null && _diagReport.LowLatency != null && i < _diagReport.LowLatency.Count
+                    ? _diagReport.LowLatency[i] : null;
+                if (s != null && s.Category != "游戏") s = LowResultFor("游戏", names[i]);
+                string name = s != null && !string.IsNullOrEmpty(s.Name) ? s.Name : names[i];
+                string host = s != null && !string.IsNullOrEmpty(s.Host) ? s.Host : hosts[i];
+                bool done = s != null && s.Done;
+                int success = done ? s.SuccessCount : 0;
+                double best = done && success > 0 ? s.BestMs : -1;
+                bool pending = _diagRunning && !done;
+                bool stopped = !_diagRunning && !idle && !done;
+
+                int col = i % 3, row = i / 3;
+                RectangleF tile = new RectangleF(x + col * (w + gap), y + row * (h + gap), w, h);
+                using (GraphicsPath gp = GlassUi.Round(tile, 12f))
+                {
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(96, 255, 255, 255))) g.FillPath(bg, gp);
+                    using (Pen bp = new Pen(Color.FromArgb(45, 100, 116, 139), 1f)) g.DrawPath(bp, gp);
+                }
+                using (SolidBrush nb = new SolidBrush(Ink))
+                    g.DrawString(name, _fSmallB, nb, new PointF(tile.X + 12f, tile.Y + 7f));
+                DrawEllipsis(g, host, _fTiny, Muted, new RectangleF(tile.X + 84f, tile.Y + 8f, tile.Width - 96f, 16f), StringAlignment.Far);
+
+                if (done && success > 0 && best > 0)
+                {
+                    string rating; Color ratingColor; int bars;
+                    GameRating(best, success, out rating, out ratingColor, out bars);
+                    string val = best >= 100 ? best.ToString("0") : best.ToString("0.0");
+                    using (SolidBrush vb = new SolidBrush(Ink))
+                        g.DrawString(val, _fEstimate, vb, new PointF(tile.X + 12f, tile.Y + 23f));
+                    float tw = 0;
+                    try { tw = g.MeasureString(val, _fEstimate).Width; } catch { tw = 38f; }
+                    using (SolidBrush ub = new SolidBrush(ratingColor))
+                        g.DrawString("ms", _fUnit, ub, new PointF(tile.X + 15f + Math.Min(tw, tile.Width - 48f), tile.Y + 36f));
+                    DrawEllipsis(g, rating, _fSmallB, ratingColor, new RectangleF(tile.Right - 86f, tile.Y + 33f, 74f, 18f), StringAlignment.Far);
+                    int loss = s.Attempts > 0 ? (int)Math.Round((s.Attempts - success) * 100.0 / s.Attempts) : 0;
+                    string detail = "平均 " + Math.Max(0, s.AvgMs).ToString("0.0") + " ms · 抖动 " + Math.Max(0, s.JitterMs).ToString("0.0") + " ms · 失败 " + loss + "%";
+                    DrawEllipsis(g, detail, _fTiny, Muted, new RectangleF(tile.X + 12f, tile.Y + 65f, tile.Width - 24f, 16f), StringAlignment.Near);
+                }
+                else
+                {
+                    string state;
+                    Color sc;
+                    if (idle) { state = "待检测"; sc = Muted; }
+                    else if (pending) { state = "检测中…"; sc = AccentDeep; }
+                    else if (stopped || cancelled) { state = "已停止"; sc = Muted; }
+                    else { state = "超时"; sc = Color.FromArgb(255, 185, 28, 28); }
+                    using (SolidBrush sb = new SolidBrush(sc))
+                        g.DrawString(state, _fSmallB, sb, new PointF(tile.X + 12f, tile.Y + 29f));
+                    string sub;
+                    if (idle) sub = "点击开始检测";
+                    else if (pending) sub = "TCP 443 握手采样中";
+                    else if (stopped || cancelled) sub = "检测已停止";
+                    else sub = string.IsNullOrEmpty(s.Error) ? "5 次握手均失败 / 不可达" : s.Error;
+                    DrawEllipsis(g, sub, _fTiny, Muted, new RectangleF(tile.X + 12f, tile.Y + 65f, tile.Width - 24f, 16f), StringAlignment.Near);
+                }
+            }
+        }
+
+        private void DrawScenariosCard(Graphics g, RectangleF card)
+        {
+            GlassUi.DrawGlassPanel(g, card, 18f, 176, 136, Color.White, true, 55, 7f);
+            using (SolidBrush tb = new SolidBrush(Ink))
+                g.DrawString("视频 / 直播 / 网页首包时延", _fH2, tb, new PointF(card.X + 18f, card.Y + 8f));
+            DrawEllipsis(g, "腾讯视频 / 哔哩哔哩 / 斗鱼 / 虎牙 / 百度 / 淘宝 · HTTPS HEAD 3 次取最快", _fTiny, Muted,
+                new RectangleF(card.X + 228f, card.Y + 11f, card.Width - 246f, 16f), StringAlignment.Far);
+
+            string[] cats = new string[] { "视频", "直播", "网页" };
+            string[] catSub = new string[] { "流媒体首包", "低延迟直播", "日常网页" };
+            string[][] names = new string[][]
+            {
+                new string[] { "腾讯视频", "哔哩哔哩" },
+                new string[] { "斗鱼", "虎牙" },
+                new string[] { "百度", "淘宝" }
+            };
+            string[][] hosts = new string[][]
+            {
+                new string[] { "v.qq.com", "www.bilibili.com" },
+                new string[] { "www.douyu.com", "www.huya.com" },
+                new string[] { "www.baidu.com", "www.taobao.com" }
+            };
+            Color[] catColors = new Color[] { DownBlue, LatColor, UpColor };
+            float gap = 8f;
+            float availW = card.Width - 36f;
+            float colW = (availW - 2f * gap) / 3f;
+            float colH = card.Height - 38f - 12f;
+            bool idle = _diagReport == null && !_diagRunning;
+            bool cancelled = _diagReport != null && _diagReport.Cancelled;
+
+            for (int c = 0; c < 3; c++)
+            {
+                RectangleF col = new RectangleF(card.X + 18f + c * (colW + gap), card.Y + 38f, colW, colH);
+                using (GraphicsPath gp = GlassUi.Round(col, 12f))
+                {
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(72, 255, 255, 255))) g.FillPath(bg, gp);
+                    using (Pen bp = new Pen(Color.FromArgb(45, 100, 116, 139), 1f)) g.DrawPath(bp, gp);
+                }
+                using (SolidBrush dot = new SolidBrush(catColors[c])) g.FillEllipse(dot, col.X + 12f, col.Y + 12f, 6f, 6f);
+                using (SolidBrush nb = new SolidBrush(Ink))
+                    g.DrawString(cats[c], _fSmallB, nb, new PointF(col.X + 23f, col.Y + 5f));
+                DrawEllipsis(g, catSub[c], _fTiny, Muted, new RectangleF(col.Right - 96f, col.Y + 8f, 86f, 15f), StringAlignment.Far);
+                using (SolidBrush sep = new SolidBrush(Color.FromArgb(38, 100, 116, 139)))
+                    g.FillRectangle(sep, col.X + 12f, col.Y + 28f, col.Width - 24f, 1f);
+
+                float rowH = (colH - 32f - 10f - 6f) / 2f;
+                for (int j = 0; j < 2; j++)
+                {
+                    DiagLowLatencyResult s = LowResultFor(cats[c], names[c][j]);
+                    string name = names[c][j], host = hosts[c][j];
+                    bool done = s != null && s.Done;
+                    int success = done ? s.SuccessCount : 0;
+                    double best = done && success > 0 ? s.BestMs : -1;
+                    bool pending = _diagRunning && !done;
+                    bool stopped = !_diagRunning && !idle && !done;
+                    RectangleF row = new RectangleF(col.X + 8f, col.Y + 34f + j * (rowH + 6f), col.Width - 16f, rowH);
+                    using (GraphicsPath rgp = GlassUi.Round(row, 10f))
+                    {
+                        using (SolidBrush rbg = new SolidBrush(Color.FromArgb(108, 255, 255, 255))) g.FillPath(rbg, rgp);
+                        using (Pen rbp = new Pen(Color.FromArgb(40, 100, 116, 139), 1f)) g.DrawPath(rbp, rgp);
+                    }
+                    using (SolidBrush nb = new SolidBrush(Ink))
+                        g.DrawString(name, _fSmallB, nb, new PointF(row.X + 10f, row.Y + 5f));
+                    DrawEllipsis(g, host, _fTiny, Muted, new RectangleF(row.X + 78f, row.Y + 6f, row.Width - 88f, 15f), StringAlignment.Far);
+
+                    if (done && success > 0 && best > 0)
+                    {
+                        string rating; Color ratingColor; int bars;
+                        ScenarioRating(best, success, out rating, out ratingColor, out bars);
+                        string val = best >= 100 ? best.ToString("0") : best.ToString("0.0");
+                        using (SolidBrush vb = new SolidBrush(Ink))
+                            g.DrawString(val, _fMetricSmall, vb, new PointF(row.X + 10f, row.Y + 21f));
+                        float tw = 0;
+                        try { tw = g.MeasureString(val, _fMetricSmall).Width; } catch { tw = 32f; }
+                        using (SolidBrush ub = new SolidBrush(ratingColor))
+                            g.DrawString("ms", _fUnit, ub, new PointF(row.X + 13f + Math.Min(tw, row.Width - 56f), row.Y + 31f));
+                        DrawEllipsis(g, rating, _fSmallB, ratingColor, new RectangleF(row.Right - 72f, row.Y + 29f, 62f, 17f), StringAlignment.Far);
+                        string detail = "平均 " + Math.Max(0, s.AvgMs).ToString("0.0") + " · 抖动 " + Math.Max(0, s.JitterMs).ToString("0.0") + " ms · " + success + "/" + s.Attempts + " 成功";
+                        DrawEllipsis(g, detail, _fTiny, Muted, new RectangleF(row.X + 10f, row.Y + 47f, row.Width - 20f, 15f), StringAlignment.Near);
+                    }
+                    else
+                    {
+                        string state;
+                        Color sc;
+                        if (idle) { state = "待检测"; sc = Muted; }
+                        else if (pending) { state = "检测中…"; sc = AccentDeep; }
+                        else if (stopped || cancelled) { state = "已停止"; sc = Muted; }
+                        else { state = "超时"; sc = Color.FromArgb(255, 185, 28, 28); }
+                        using (SolidBrush sb = new SolidBrush(sc))
+                            g.DrawString(state, _fSmallB, sb, new PointF(row.X + 10f, row.Y + 25f));
+                        string sub = idle ? "点击开始检测" : (pending ? "HTTPS HEAD 采样中" : (stopped || cancelled ? "检测已停止" : (string.IsNullOrEmpty(s.Error) ? "3 次均超时 / 不可达" : s.Error)));
+                        DrawEllipsis(g, sub, _fTiny, Muted, new RectangleF(row.X + 10f, row.Y + 47f, row.Width - 20f, 15f), StringAlignment.Near);
+                    }
+                }
+            }
+        }
+
+        private void DrawDiagFooter(Graphics g)
+        {
+            RectangleF sb = DiagStartRect;
+            bool startHover = _hoverKey == "diagstart";
+            bool startPressed = _pressedKey == "diagstart";
+            string startText = _diagRunning
+                ? (_diagStopRequested ? "正在停止…" : "停止检测")
+                : (_diagReport != null && _diagReport.Done ? "重新检测" : "开始检测");
+            Color c1 = _diagRunning ? Color.FromArgb(239, 68, 68) : Accent;
+            Color c2 = _diagRunning ? Color.FromArgb(220, 38, 38) : AccentDeep;
+            DrawPillButton(g, sb, startText, c1, c2, startHover, startPressed, true);
+
+            if (_diagReport != null && _diagReport.Done)
+            {
+                RectangleF cb = DiagCopyRect;
+                DrawPillButton(g, cb, _diagCopied ? "已复制报告" : "复制报告", Color.FromArgb(240, 255, 255, 255), Color.FromArgb(230, 255, 255, 255),
+                    _hoverKey == "diagcopy", _pressedKey == "diagcopy", false);
+            }
+
+            using (SolidBrush hint = new SolidBrush(Muted))
+                g.DrawString(_pageLow
+                    ? "游戏 / 视频 / 直播 / 网页低时延 · TCP 握手与首包采样"
+                    : "IPv4 / IPv6 双栈 · 连接质量评分 · 常用服务时延", _fSmall, hint, new PointF(26f, H - 52f));
+            using (SolidBrush hint2 = new SolidBrush(Color.FromArgb(185, 71, 85, 105)))
+                g.DrawString("HTTPS / TLS 1.2+ 证书校验 · 游戏 TCP 443 握手 · 仅公开探测接口 · 不上报设备信息", _fTiny, hint2, new PointF(26f, H - 30f));
         }
 
         // ------------------------------------------------------------------ 底部按钮与提示
@@ -2112,7 +3180,7 @@ namespace PeripheralBattery
             }
             using (SolidBrush tb = new SolidBrush(Ink))
                 g.DrawString("如何看懂网络测速", _fGuideTitle, tb, new PointF(p.X + 22f, p.Y + 14f));
-            DrawEllipsis(g, "参考 SpeedTestWorld 与华为电脑管家的测速口径整理", _fSmall, Muted,
+            DrawEllipsis(g, "参考 SpeedTestWorld、华为电脑管家、便民查询网与花瓣测速的双栈 / 低时延口径整理", _fSmall, Muted,
                 new RectangleF(p.X + 22f, p.Y + 39f, p.Width - 80f, 18f), StringAlignment.Near);
 
             RectangleF cr = GuideCloseRect;
@@ -2138,12 +3206,12 @@ namespace PeripheralBattery
             {
                 "延迟是每次轻量 HTTP 请求从本机到测速节点再返回的耗时（TTFB），抖动是相邻采样延迟差值的平均。\n低于 20ms 且抖动低于 5ms 属于优秀，适合竞技游戏与视频会议；延迟高于 100ms 或抖动超过 30ms 时，游戏、会议可能感知卡顿。\n丢包率来自 8 次采样的失败比例；丢包大于 0% 时，即使带宽很高也可能出现瞬时卡顿。",
                 "下载 / 上传按 2 秒预热 + 8 秒稳态窗口的字节数平均计算，单位 Mbps（1 Byte = 8 bit）；并发 8 路下载、4 路上传以充分跑满带宽。\n评级与华为电脑管家类似，用下载 / 上传 / 延迟 / 抖动四项分别给出优秀、良好、一般、较差。\n传输时间估算按十进制 1GB=1000MB 计算理论值，不含 TCP 开销与网络波动；单次测速不能代表所有时段。",
-                "测速时保持网络空闲：暂停下载、在线视频、网盘同步与系统更新；优先用网线或靠近路由器，关闭占满上传的直播 / 备份工具。\n建议不同时段测 2–3 次取中位数；若结果与宽带套餐差距明显，可点「切换节点」查看附近其他测速节点或联系运营商。\n节点选择：信通院官方优先（归属分档 + TCP/HTTP 首包）；不可用时切换测速网多节点（延迟探测 + 1 秒下载预筛，综合选优，异常自动切换备选）。"
+                "测速时保持网络空闲：暂停下载、在线视频、网盘同步与系统更新；优先用网线或靠近路由器，关闭占满上传的直播 / 备份工具。\n建议不同时段测 2–3 次取中位数；若结果与宽带套餐差距明显，可点「切换节点」查看附近其他测速节点或联系运营商。\n节点选择：信通院官方优先（归属分档 + TCP/HTTP 首包）；不可用时切换测速网多节点（延迟探测 + 1 秒下载预筛，综合选优，异常自动切换备选）。\n右上角「双栈检测」看 IPv4/IPv6 连通性、评分与常用服务时延；「低时延」测游戏官方服务边缘 TCP 443 握手（5 次）及视频/直播/网页首包时延，非游戏内 UDP 实测。"
             };
             float top = p.Y + 70f;
             for (int i = 0; i < 3; i++)
             {
-                RectangleF card = new RectangleF(p.X + 18f, top + i * 152f, p.Width - 36f, 140f);
+                RectangleF card = new RectangleF(p.X + 18f, top + i * 176f, p.Width - 36f, 166f);
                 using (GraphicsPath gp = GlassUi.Round(card, 14f))
                 {
                     using (SolidBrush b = new SolidBrush(Color.FromArgb(160, 255, 255, 255))) g.FillPath(b, gp);

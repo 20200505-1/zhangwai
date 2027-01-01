@@ -46,7 +46,11 @@ namespace PeripheralBattery
             string aboutShotPath = null;
             string speedShotPath = null;
             string speedShotMainPath = null;
+            string speedShotDiagPath = null;
+            string speedShotLowPath = null;
+            string speedShotGuidePath = null;
             int speedShotRow = 0;
+            int speedShotDiagWait = 18000;
             if (args != null)
                 for (int i = 0; i < args.Length; i++)
                 {
@@ -82,14 +86,24 @@ namespace PeripheralBattery
                         speedShotPath = args[i + 1];
                     if (string.Equals(args[i], "--speedshot-main", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                         speedShotMainPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-diag", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        speedShotDiagPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-low", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        speedShotLowPath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-guide", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        speedShotGuidePath = args[i + 1];
+                    if (string.Equals(args[i], "--speedshot-diag-wait", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        int dw; if (int.TryParse(args[i + 1], out dw)) speedShotDiagWait = Math.Max(1000, Math.Min(40000, dw));
+                    }
                     if (string.Equals(args[i], "--speedshot-row", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     {
                         int sr; if (int.TryParse(args[i + 1], out sr)) speedShotRow = Math.Max(0, sr);
                     }
                 }
-            if (speedShotPath != null || speedShotMainPath != null)
+            if (speedShotPath != null || speedShotMainPath != null || speedShotDiagPath != null || speedShotLowPath != null || speedShotGuidePath != null)
             {
-                // 仅用于截图验证网络测速页与测速历史面板，不加载托盘/设备轮询。
+                // 仅用于截图验证网络测速页、测速历史面板与双栈检测页，不加载托盘/设备轮询。
                 try { Native.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 using (NetSpeedForm f = new NetSpeedForm())
@@ -103,6 +117,60 @@ namespace PeripheralBattery
                         {
                             f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
                             bmp.Save(speedShotMainPath, ImageFormat.Png);
+                        }
+                    }
+                    if (speedShotDiagPath != null)
+                    {
+                        MethodInfo sw = typeof(NetSpeedForm).GetMethod("SwitchPage", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (sw != null) sw.Invoke(f, new object[] { true });
+                        FieldInfo runningField = typeof(NetSpeedForm).GetField("_diagRunning", BindingFlags.Instance | BindingFlags.NonPublic);
+                        DateTime deadline = DateTime.UtcNow.AddMilliseconds(speedShotDiagWait);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            Application.DoEvents();
+                            Thread.Sleep(30);
+                            bool running = runningField != null && (bool)runningField.GetValue(f);
+                            if (!running && DateTime.UtcNow > deadline.AddMilliseconds(-speedShotDiagWait).AddMilliseconds(600)) break;
+                        }
+                        until = DateTime.UtcNow.AddMilliseconds(500);
+                        while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(25); }
+                        using (Bitmap bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(speedShotDiagPath, ImageFormat.Png);
+                        }
+                    }
+                    if (speedShotLowPath != null)
+                    {
+                        MethodInfo sw = typeof(NetSpeedForm).GetMethod("SwitchPageTo", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (sw != null) sw.Invoke(f, new object[] { 2 });
+                        FieldInfo runningField = typeof(NetSpeedForm).GetField("_diagRunning", BindingFlags.Instance | BindingFlags.NonPublic);
+                        DateTime deadline = DateTime.UtcNow.AddMilliseconds(speedShotDiagWait);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            Application.DoEvents();
+                            Thread.Sleep(30);
+                            bool running = runningField != null && (bool)runningField.GetValue(f);
+                            if (!running && DateTime.UtcNow > deadline.AddMilliseconds(-speedShotDiagWait).AddMilliseconds(600)) break;
+                        }
+                        until = DateTime.UtcNow.AddMilliseconds(500);
+                        while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(25); }
+                        using (Bitmap bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(speedShotLowPath, ImageFormat.Png);
+                        }
+                    }
+                    if (speedShotGuidePath != null)
+                    {
+                        MethodInfo handle = typeof(NetSpeedForm).GetMethod("HandleHit", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (handle != null) handle.Invoke(f, new object[] { "guide" });
+                        until = DateTime.UtcNow.AddMilliseconds(500);
+                        while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(25); }
+                        using (Bitmap bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(speedShotGuidePath, ImageFormat.Png);
                         }
                     }
                     if (speedShotPath != null)

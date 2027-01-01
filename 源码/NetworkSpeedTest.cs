@@ -537,7 +537,7 @@ namespace PeripheralBattery
             return "X-ZW-Ts: " + ts.ToString(CultureInfo.InvariantCulture) + "\r\n"
                 + "X-ZW-Nonce: " + nonce + "\r\n"
                 + "X-ZW-Signature: " + sig + "\r\n"
-                + "X-ZW-Client: ZhangwaiHub/1.0.10\r\n";
+                + "X-ZW-Client: ZhangwaiHub/1.0.11\r\n";
         }
 
         private static string OpenSession(CaictNode node, bool withToken, out string err)

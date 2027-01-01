@@ -655,6 +655,22 @@ namespace PeripheralBattery
                 {
                     try
                     {
+                        // v1.0.11：旧版随包预装的 7 个插件首次升级时按当前设备匹配结果清理；未被设备匹配的插件不再默认常驻，
+                        // 之后连接对应设备或手动点「安装」时再从 plugins-repo / 在线索引按需安装。
+                        try
+                        {
+                            System.Collections.Generic.HashSet<string> matchedPluginIds = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (pluginSnap != null)
+                            {
+                                for (int mi = 0; mi < pluginSnap.Count; mi++)
+                                {
+                                    string pid = PluginManager.PluginIdForDevice(pluginSnap[mi]);
+                                    if (!string.IsNullOrEmpty(pid)) matchedPluginIds.Add(pid);
+                                }
+                            }
+                            PluginManager.Shared.CleanupLegacyPreinstalledPlugins(matchedPluginIds);
+                        }
+                        catch { }
                         // v18.68：任何已连接设备都自动匹配插件（安装+启动）；特殊跳过的设备（如小度）用名称线索一并匹配
                         try { PluginManager.Shared.EnsureForDevices(pluginSnap); } catch { }
                         // 资料/驱动后台补充只针对主界面真实设备，避免给仅作插件线索的名称提前写入通用网页资料

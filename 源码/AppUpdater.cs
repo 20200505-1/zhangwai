@@ -333,8 +333,9 @@ namespace PeripheralBattery
         }
 
         /// <summary>
-        /// 后台下载并准备更新包。优先从 Gitee 下载，失败自动回退 GitHub；成功后清理旧安装包并写入 pending.json。
-        /// done(ok, message) 在后台线程回调。
+        /// 后台下载并准备更新包。优先从 Gitee 下载，失败后依次尝试 GitHub 国内加速镜像（gh-proxy.org / ghfast.top /
+        /// gh-proxy.com），最后回退 GitHub 官方直连；下载后校验大小与 GitHub Release 公布的 SHA-256（若可得）、
+        /// 校验 zip 并解压暂存，成功后清理旧安装包并写入 pending.json。done(ok, message) 在后台线程回调。
         /// </summary>
         public static void DownloadAndStageAsync(AppUpdateResult res, Action<string> log, Action<bool, string> done)
         {
@@ -386,47 +387,60 @@ namespace PeripheralBattery
                         bool downloaded = false;
                         bool reusedCached = false;
                         string lastErr = "";
+                        string sourceLabel = "";
                         if (File.Exists(packagePath) && IsValidUpdateZip(packagePath))
                         {
                             downloaded = true;
                             reusedCached = true;
+                            sourceLabel = "本地缓存";
                             logSafe("reuse cached package " + fileName);
                         }
                         if (!downloaded)
                         {
-                            List<string> urls = new List<string>();
-                            if (!string.IsNullOrEmpty(res.DownloadUrlGitee) && IsPackageUrl(res.DownloadUrlGitee)) urls.Add(res.DownloadUrlGitee);
-                            if (!string.IsNullOrEmpty(res.DownloadUrlGitHub) && IsPackageUrl(res.DownloadUrlGitHub) && !urls.Contains(res.DownloadUrlGitHub)) urls.Add(res.DownloadUrlGitHub);
-                            if (!string.IsNullOrEmpty(res.DownloadUrl) && IsPackageUrl(res.DownloadUrl) && !urls.Contains(res.DownloadUrl)) urls.Add(res.DownloadUrl);
+                            List<GitHubDownloadCandidate> candidates = BuildDownloadCandidates(res);
                             string versionTag = res.LatestVersion;
-                            foreach (string url in urls)
+                            foreach (GitHubDownloadCandidate cand in candidates)
                             {
+                                string url = cand.Url;
                                 string tempPath = packagePath + ".part";
+                                bool movedCurrent = false;
                                 try
                                 {
-                                    logSafe("download try host=" + HostOf(url));
+                                    logSafe("download try [" + cand.Label + "] host=" + HostOf(url));
+                                    SetStatus("正在通过 " + cand.Label + " 下载 " + versionTag + "…");
                                     DownloadToFile(url, tempPath, versionTag, delegate(long read, long total)
                                     {
                                         string pctText = total > 0 ? (" " + (int)Math.Min(99, read * 100 / total) + "%") : "";
-                                        SetStatus("正在下载 " + versionTag + "…" + pctText);
+                                        SetStatus("正在通过 " + cand.Label + " 下载 " + versionTag + "…" + pctText);
                                     });
+                                    long gotSize = new FileInfo(tempPath).Length;
+                                    if (res.PackageSize > 0 && gotSize != res.PackageSize)
+                                        throw new Exception("更新包大小不一致（" + gotSize + "/" + res.PackageSize + "）");
+                                    string gotSha = ComputeSha256File(tempPath);
+                                    if (!string.IsNullOrEmpty(res.Sha256)
+                                        && !string.Equals(gotSha, res.Sha256, StringComparison.OrdinalIgnoreCase))
+                                        throw new Exception("更新包 SHA-256 校验未通过");
                                     if (File.Exists(packagePath)) File.Delete(packagePath);
                                     File.Move(tempPath, packagePath);
+                                    movedCurrent = true;
                                     if (!IsValidUpdateZip(packagePath)) throw new Exception("下载的安装包不是有效的掌外更新包");
                                     downloaded = true;
                                     lastErr = "";
+                                    sourceLabel = cand.Label;
+                                    logSafe("download ok via [" + cand.Label + "] host=" + HostOf(url) + " size=" + gotSize + " sha256=" + gotSha);
                                     break;
                                 }
                                 catch (Exception dex)
                                 {
                                     lastErr = dex.Message;
-                                    logSafe("download failed: " + dex.Message);
+                                    logSafe("download failed [" + cand.Label + "]: " + dex.Message);
                                     try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                                    try { if (movedCurrent && File.Exists(packagePath)) File.Delete(packagePath); } catch { }
                                 }
                             }
                         }
                         if (!downloaded)
-                            throw new Exception("从 Gitee / GitHub 下载更新包均失败" + (lastErr.Length > 0 ? "：" + lastErr : ""));
+                            throw new Exception("从 Gitee / GitHub 国内加速镜像 / GitHub 直连下载更新包均失败" + (lastErr.Length > 0 ? "：" + lastErr : ""));
 
                         SetStatus("正在校验并准备 " + res.LatestVersion + "…");
                         string stageRoot = Path.Combine(UpdateDir, "staging-" + SanitizeFileToken(res.LatestVersion));
@@ -442,7 +456,7 @@ namespace PeripheralBattery
                         p.ReadyUtc = DateTime.UtcNow.ToString("o");
                         SavePending(p);
                         CleanupUpdateCache(packagePath, stageRoot);
-                        logSafe("staged " + res.LatestVersion + " file=" + fileName + " size=" + (File.Exists(packagePath) ? new FileInfo(packagePath).Length : 0) + " sha256=" + sha + " cached=" + reusedCached);
+                        logSafe("staged " + res.LatestVersion + " file=" + fileName + " size=" + (File.Exists(packagePath) ? new FileInfo(packagePath).Length : 0) + " sha256=" + sha + " source=" + sourceLabel + " cached=" + reusedCached);
                         ok = true;
                         msg = "新版本 " + res.LatestVersion + " 已下载并校验完成";
                         SetStatus("新版本 " + res.LatestVersion + " 已下载完成，重启或下次启动时自动更新");
@@ -463,18 +477,65 @@ namespace PeripheralBattery
             });
         }
 
+        private static List<GitHubDownloadCandidate> BuildDownloadCandidates(AppUpdateResult res)
+        {
+            List<GitHubDownloadCandidate> list = new List<GitHubDownloadCandidate>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            AddDownloadCandidate(list, seen, res.DownloadUrlGitee, "Gitee 国内源");
+            AddDownloadCandidate(list, seen, res.DownloadUrlGitHub, "");
+            AddDownloadCandidate(list, seen, res.DownloadUrl, "");
+            return list;
+        }
+
+        private static void AddDownloadCandidate(List<GitHubDownloadCandidate> list, HashSet<string> seen, string url, string fixedLabel)
+        {
+            if (string.IsNullOrEmpty(url) || !IsPackageUrl(url) || seen.Contains(url)) return;
+            if (!string.IsNullOrEmpty(fixedLabel))
+            {
+                if (seen.Add(url))
+                {
+                    list.Add(new GitHubDownloadCandidate { Url = url, Label = fixedLabel, Host = HostOf(url) });
+                }
+                return;
+            }
+            List<GitHubDownloadCandidate> expanded = GitHubDownloadMirror.Expand(url);
+            for (int i = 0; i < expanded.Count; i++)
+            {
+                GitHubDownloadCandidate c = expanded[i];
+                if (string.IsNullOrEmpty(c.Url) || !seen.Add(c.Url)) continue;
+                if (string.IsNullOrEmpty(c.Label)) c.Label = HostOf(c.Url);
+                list.Add(c);
+            }
+        }
+
+        private static string ComputeSha256File(string path)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream fs = File.OpenRead(path))
+            {
+                byte[] h = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(h.Length * 2);
+                for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         private static void DownloadToFile(string url, string tempPath, string versionTag, Action<long, long> progress)
         {
             try { ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | SecurityProtocolType.Tls12; } catch { }
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.UserAgent = "ZhangwaiHub/" + AppUpdateService.CurrentVersion.TrimStart('v', 'V');
             req.Accept = "*/*";
-            req.Timeout = 15000;
+            req.Timeout = 20000;
             req.ReadWriteTimeout = 30000;
             req.AllowAutoRedirect = true;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             using (WebResponse resp = req.GetResponse())
             {
+                string ct = "";
+                try { HttpWebResponse hr = resp as HttpWebResponse; if (hr != null && hr.ContentType != null) ct = hr.ContentType; } catch { }
+                if (ct.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0)
+                    throw new Exception("下载线路返回了网页而不是更新包");
                 long total = resp.ContentLength;
                 using (Stream input = resp.GetResponseStream())
                 using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -663,10 +724,31 @@ namespace PeripheralBattery
                     && !Directory.Exists(Path.Combine(updateWork, "backup-old"));
                 bool logOk = File.Exists(logPath) && File.ReadAllText(logPath).Contains("update applied ok");
                 scriptOk = exitCode == 0 && exeOk && featureOk && dllOk && keepOk && dataOk && cleanupOk && logOk;
+
+                // 4) GitHub 国内加速候选：镜像优先、直连兜底；非 GitHub 地址不改写；已是镜像地址不重复套娃
+                string ghSample = "https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip";
+                List<GitHubDownloadCandidate> ghCands = GitHubDownloadMirror.Expand(ghSample);
+                bool mirrorOk = ghCands.Count >= 3
+                    && ghCands[0].Url == "https://gh-proxy.org/" + ghSample && ghCands[0].IsMirror
+                    && ghCands[1].Url == "https://ghfast.top/" + ghSample && ghCands[1].IsMirror
+                    && ghCands[ghCands.Count - 1].Url == ghSample && !ghCands[ghCands.Count - 1].IsMirror;
+                bool alreadyOk = false;
+                if (ghCands.Count > 0)
+                {
+                    List<GitHubDownloadCandidate> again = GitHubDownloadMirror.Expand(ghCands[0].Url);
+                    alreadyOk = again.Count == 1 && again[0].Url == ghCands[0].Url && again[0].IsMirror;
+                }
+                List<GitHubDownloadCandidate> giteeCands = GitHubDownloadMirror.Expand("https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip");
+                bool nonGhOk = giteeCands.Count == 1 && !giteeCands[0].IsMirror && giteeCands[0].Url.StartsWith("https://gitee.com/", StringComparison.OrdinalIgnoreCase);
+                bool shaOk = GitHubDownloadMirror.NormalizeSha256("sha256:" + new string('a', 64)) == new string('a', 64)
+                    && GitHubDownloadMirror.NormalizeSha256("bad") == "";
+                bool mirrorTestOk = mirrorOk && alreadyOk && nonGhOk && shaOk;
+
                 detail = "stats=" + statsOk + "(" + total + "/" + latest + ") stage=" + stageOk
                     + " script=" + scriptOk + "(exit=" + exitCode + " exe=" + exeOk + " feature=" + featureOk + " dll=" + dllOk
-                    + " keep=" + keepOk + " data=" + dataOk + " cleanup=" + cleanupOk + " log=" + logOk + ")";
-                return statsOk && stageOk && scriptOk;
+                    + " keep=" + keepOk + " data=" + dataOk + " cleanup=" + cleanupOk + " log=" + logOk + ")"
+                    + " mirror=" + mirrorTestOk + "(order=" + mirrorOk + " nodupe=" + alreadyOk + " nongh=" + nonGhOk + " sha=" + shaOk + ")";
+                return statsOk && stageOk && scriptOk && mirrorTestOk;
             }
             catch (Exception ex)
             {

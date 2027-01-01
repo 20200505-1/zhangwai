@@ -1249,7 +1249,8 @@ namespace PeripheralBattery
 
         /// <summary>
         /// 从 usbip-win2 官方 GitHub Release 下载安装包到 UsbipCacheDir，并强制校验 SHA-256。
-        /// 先走国内可达的 GitHub 加速镜像（仅传输原文件，是否可信由 SHA-256 校验决定），失败再回退 GitHub 官方直连。
+        /// 国内加速镜像按 gh-proxy.org → ghfast.top → gh-proxy.com 依次尝试，失败再回退 GitHub 官方直连
+        /// （镜像仅作为传输通道，是否可信由 SHA-256 校验决定）。
         /// </summary>
         private static bool DownloadUsbipInstaller(out string installer, out string message)
         {
@@ -1258,11 +1259,7 @@ namespace PeripheralBattery
             string dir = UsbipCacheDir;
             string final = Path.Combine(dir, UsbipInstallerFileName);
             string part = final + ".part";
-            string[] sources = new string[]
-            {
-                "https://gh-proxy.com/" + UsbipInstallerUrl,
-                UsbipInstallerUrl
-            };
+            List<GitHubDownloadCandidate> sources = GitHubDownloadMirror.Expand(UsbipInstallerUrl);
             string lastErr = "";
             try
             {
@@ -1274,14 +1271,14 @@ namespace PeripheralBattery
                 return false;
             }
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)(ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072); } catch { }
-            for (int si = 0; si < sources.Length; si++)
+            for (int si = 0; si < sources.Count; si++)
             {
-                string src = sources[si];
+                string src = sources[si].Url;
                 try
                 {
                     try { if (File.Exists(part)) File.Delete(part); } catch { }
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(src);
-                    req.UserAgent = "ZhangwaiHub/1.0.10";
+                    req.UserAgent = "ZhangwaiHub/1.0.11";
                     req.Timeout = 20000;
                     req.ReadWriteTimeout = 30000;
                     req.AllowAutoRedirect = true;

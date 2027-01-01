@@ -1,3 +1,13 @@
+v1.0.11 补充（IPv4/IPv6 双栈检测、低时延页、插件按需安装与 GitHub 国内加速下载）：
+新增源码\NetworkDiagnostics.cs 与源码\GitHubDownloadMirror.cs；网络测速新增「双栈检测」「低时延」标签页，
+IPv4 / IPv6 地址与服务时延通过公开 HTTPS / TCP 探测获得，未引入新的第三方库、第三方代码或外部进程。
+插件分发改为全部按设备按需安装：单文件运行时资源包与绿色包不再预装任何插件本体，只随包提供 plugins-repo
+离线仓库（8 个插件 zip 与 plugins-index.json）和空的 plugins 占位目录；插件仍需用户连接对应设备自动匹配安装
+或手动点击安装后才会解压到 plugins\<id>\，旧版预装目录迁移清理逻辑不引入新的第三方代码。
+软件内更新与 GitHub 资源下载参考 LxMine 更新器的镜像回退方式，使用 gh-proxy.org、ghfast.top、gh-proxy.com
+公共 GitHub 加速镜像作为传输通道（不内置其代码或客户端）；镜像传输的文件仍按 GitHub Release / 插件索引 / usbip
+公布的 SHA-256、文件大小与更新包结构校验，校验失败自动切换下一条线路并最终回退 GitHub 官方直连。
+
 v1.0.10 补充（测速历史）：新增源码\SpeedTestHistory.cs 与 NetSpeedForm.cs 测速历史面板，复用自研 SpeedTestSecurity 的
 AES-256-CBC + HMAC-SHA256 本机加密存储（密钥由 Windows DPAPI 当前用户保护），未引入新的第三方代码。
 

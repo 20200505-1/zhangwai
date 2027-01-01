@@ -144,7 +144,7 @@ namespace PeripheralBattery
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(DesignW, DesignH);
             BackColor = Color.FromArgb(238, 246, 255);
-            Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular, GraphicsUnit.Point);
+            Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             try { Icon = IconPainter.CreateAppIcon(); } catch { }
@@ -153,26 +153,27 @@ namespace PeripheralBattery
             _wallpaperBlur = GlassUi.LoadBackdropBlur(96, 105);
             GlassUi.AppearanceChanged += OnAppearanceChanged;
 
-            _fAppTitle = new Font("Microsoft YaHei UI", 14.0f, FontStyle.Bold, GraphicsUnit.Point);
-            _fAppSub = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Regular, GraphicsUnit.Point);
-            _fSection = new Font("Microsoft YaHei UI", 16.5f, FontStyle.Bold, GraphicsUnit.Point);
-            _fSummary = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular, GraphicsUnit.Point);
-            _fCardName = new Font("Microsoft YaHei UI", 11.3f, FontStyle.Bold, GraphicsUnit.Point);
-            _fCardSub = new Font("Microsoft YaHei UI", 8.9f, FontStyle.Regular, GraphicsUnit.Point);
-            _fPct = new Font("Segoe UI", 18.0f, FontStyle.Bold, GraphicsUnit.Point);
-            _fPartVal = new Font("Segoe UI", 9.4f, FontStyle.Bold, GraphicsUnit.Point);
-            _fHistPct = new Font("Microsoft YaHei UI", 13.6f, FontStyle.Bold, GraphicsUnit.Point);
-            _fTinyHint = new Font("Microsoft YaHei UI", 7.3f, FontStyle.Regular, GraphicsUnit.Point);
-            _fPill = new Font("Microsoft YaHei UI", 7.6f, FontStyle.Bold, GraphicsUnit.Point);
-            _fPillBig = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point);
-            _fToggle = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Regular, GraphicsUnit.Point);
-            _fButton = new Font("Microsoft YaHei UI", 9.4f, FontStyle.Bold, GraphicsUnit.Point);
-            _fButtonSm = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point);
-            _fThVal = new Font("Segoe UI", 9.8f, FontStyle.Bold, GraphicsUnit.Point);
-            _fThLabel = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
-            _fHint = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Regular, GraphicsUnit.Point);
-            _fHintToast = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point);
-            _fHub = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Regular, GraphicsUnit.Point);
+            // 统一整像素字号（GraphicsUnit.Pixel）：避免小数 em 字高让 GDI+ 文本发虚，小字提示略有放大提升可读性
+            _fAppTitle = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fAppSub = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fSection = new Font("Microsoft YaHei UI", 22f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fSummary = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fCardName = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fCardSub = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fPct = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fPartVal = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fHistPct = new Font("Microsoft YaHei UI", 18f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fTinyHint = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fPill = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fPillBig = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fToggle = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fButton = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fButtonSm = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fThVal = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fThLabel = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fHint = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+            _fHintToast = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fHub = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
             LayoutRects();
             LoadConfigToUi();
@@ -182,7 +183,8 @@ namespace PeripheralBattery
             _timer.Tick += delegate { RefreshCards(false); };
 
             _animTimer = new Timer();
-            _animTimer.Interval = 33;
+            // 滚动/开关弹簧动画按 60fps 推进，配合整像素滚动偏移，滚动过程文字不糊、不抖动
+            _animTimer.Interval = 15;
             _animTimer.Tick += delegate { OnAnimTick(); };
             _sw.Start();
         }
@@ -326,7 +328,7 @@ namespace PeripheralBattery
                     for (int i = 0; i < _displayDevices.Count; i++)
                     {
                         if (!string.Equals(_displayDevices[i].Key, d.Key, StringComparison.Ordinal)) continue;
-                        RectangleF card = CardRectForIndex(i, _scrollY);
+                        RectangleF card = CardRectForIndex(i, VisualScrollY());
                         RectangleF vis = RectangleF.Intersect(card, _cardsViewport);
                         if (vis.Width > 24f && vis.Height > 24f)
                             return RectangleToScreen(Rectangle.Round(vis));
@@ -526,6 +528,17 @@ namespace PeripheralBattery
             if (_scrollTargetY < 0) _scrollTargetY = 0;
             if (_scrollY > maxScroll) _scrollY = maxScroll;
             if (_scrollY < 0) _scrollY = 0;
+        }
+
+        /// <summary>渲染/命中共用的整像素滚动偏移：物理滚动量仍为 float 连续弹簧，绘制时吸附整像素，防止 ClearType 文字在半像素位置发虚。</summary>
+        private float VisualScrollY()
+        {
+            float contentH = ListContentHeight();
+            float maxScroll = Math.Max(0f, contentH - _cardsViewport.Height);
+            float s = _scrollY;
+            if (s < 0f) s = 0f;
+            if (s > maxScroll) s = maxScroll;
+            return (float)Math.Floor(s + 0.5f);
         }
 
         private void UpdateOnlineModelIndex()
@@ -938,10 +951,10 @@ namespace PeripheralBattery
             {
                 if (_showCollapseRow)
                 {
-                    RectangleF cr = CollapseRectForScroll(_scrollY);
+                    RectangleF cr = CollapseRectForScroll(VisualScrollY());
                     if (cr.Contains(pt)) return "collapse";
                 }
-                float rel = pt.Y - _cardsViewport.Top + _scrollY - 4f;
+                float rel = pt.Y - _cardsViewport.Top + VisualScrollY() - 4f;
                 if (rel >= 0)
                 {
                     int idx = (int)(rel / (CardH + CardGap));
@@ -1201,7 +1214,7 @@ namespace PeripheralBattery
         private void OnAnimTick()
         {
             double now = _sw.Elapsed.TotalMilliseconds;
-            double dt = _lastAnimMs < 0 ? 33 : Math.Max(0, Math.Min(80, now - _lastAnimMs));
+            double dt = _lastAnimMs < 0 ? 16 : Math.Max(0, Math.Min(80, now - _lastAnimMs));
             _lastAnimMs = now;
             _animClock += (float)(dt / 1000.0);
 
@@ -1266,7 +1279,7 @@ namespace PeripheralBattery
                 _refreshSpinAngle = (_refreshSpinAngle + step * 0.55f) % 360f;
                 animating = true;
             }
-            // 只在开关滑动 / 滚动 / 悬停 / 刷新旋转等动效进行时 30fps 重绘；
+            // 只在开关滑动 / 滚动 / 悬停 / 刷新旋转等动效进行时 60fps 重绘；
             // 界面静止时不再持续整窗重绘（极光背景在交互时缓慢流动，静止时保持画面，节省 CPU/GPU）。
             if (Visible && WindowState != FormWindowState.Minimized)
             {
@@ -1368,8 +1381,10 @@ namespace PeripheralBattery
             GlassTheme th = GlassUi.Current;
             int bw = Math.Max(1, Width), bh = Math.Max(1, Height);
             string sig = (th != null ? th.Key : "") + "|" + (GlassUi.HasCustomBackground ? GlassUi.BackgroundPath : "") + "|" + bw + "x" + bh;
+            // 滚动动画期间冻结底图（极光色团漂移很慢），避免在滚动帧里重建底图造成卡顿；停稳后再按节拍更新
+            bool scrolling = Math.Abs(_scrollTargetY - _scrollY) > 0.01f;
             if (_backdropCache != null && _backdropSig == sig && _backdropCache.Width == bw && _backdropCache.Height == bh
-                && Math.Abs(_animClock - _backdropClock) < 0.15f) return;
+                && (scrolling || Math.Abs(_animClock - _backdropClock) < 0.15f)) return;
             try
             {
                 if (_backdropCache != null && (_backdropCache.Width != bw || _backdropCache.Height != bh))
@@ -1736,13 +1751,13 @@ namespace PeripheralBattery
 
             for (int i = 0; i < _displayDevices.Count; i++)
             {
-                RectangleF rect = CardRectForIndex(i, _scrollY);
+                RectangleF rect = CardRectForIndex(i, VisualScrollY());
                 if (rect.Bottom < _cardsViewport.Top - 12f || rect.Top > _cardsViewport.Bottom + 12f) continue;
                 DrawOneCard(g, rect, i, _displayDevices[i]);
             }
             if (_showCollapseRow)
             {
-                RectangleF cr = CollapseRectForScroll(_scrollY);
+                RectangleF cr = CollapseRectForScroll(VisualScrollY());
                 if (cr.Bottom >= _cardsViewport.Top - 8f && cr.Top <= _cardsViewport.Bottom + 8f)
                     DrawCollapseRow(g, cr);
             }
@@ -1759,7 +1774,7 @@ namespace PeripheralBattery
                     g.FillPath(tb, tp);
                 float thumbH = Math.Max(34f, trackH * _cardsViewport.Height / contentH);
                 float maxScroll = Math.Max(1f, contentH - _cardsViewport.Height);
-                float thumbY = trackTop + (trackH - thumbH) * (_scrollY / maxScroll);
+                float thumbY = trackTop + (trackH - thumbH) * (VisualScrollY() / maxScroll);
                 using (GraphicsPath hp = GlassUi.Round(new RectangleF(trackX, thumbY, 4f, thumbH), 2f))
                 using (SolidBrush hb = new SolidBrush(Color.FromArgb(150, 255, 255, 255)))
                     g.FillPath(hb, hp);
@@ -1781,7 +1796,7 @@ namespace PeripheralBattery
                 label = "还有 " + _collapsedHiddenCount + " 台设备 · 点击展开全部";
             Color ink = Color.FromArgb(255, tc.PrimaryDeep);
             Color inkSoft = Color.FromArgb(190, tc.PrimaryDeep.R, tc.PrimaryDeep.G, tc.PrimaryDeep.B);
-            using (Font f = new Font("Microsoft YaHei UI", 10.2f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font f = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush b = new SolidBrush(ink))
             using (StringFormat sf = new StringFormat())
             {
@@ -1825,7 +1840,7 @@ namespace PeripheralBattery
             _hintAnchor = RectangleF.Empty;
             if (idx >= 0 && idx < _setupHits.Count && _setupHits[idx].Width > 4f) _hintAnchor = _setupHits[idx];
             else if (idx >= 0 && idx < _cardsViewport.Height && idx < _displayDevices.Count)
-                _hintAnchor = new RectangleF(CardRectForIndex(idx, _scrollY).X + 120f, CardRectForIndex(idx, _scrollY).Y + 8f, 90f, 26f);
+                _hintAnchor = new RectangleF(CardRectForIndex(idx, VisualScrollY()).X + 120f, CardRectForIndex(idx, VisualScrollY()).Y + 8f, 90f, 26f);
             _hintStartMs = _sw.Elapsed.TotalMilliseconds;
             Invalidate();
         }

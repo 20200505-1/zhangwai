@@ -7,8 +7,9 @@ using System.Text;
 namespace PeripheralBattery
 {
     /// <summary>
-    /// 单文件 exe 运行时资源包：构建时把 engine / CompatEngine / plugins / plugins-repo / 索引等随包资源
-    /// 压缩后内嵌到主程序；用户只下载一个 掌外.exe 时，首次运行自动解压到 exe 所在目录（不可写时退回
+    /// 单文件 exe 运行时资源包：构建时把 engine / CompatEngine / plugins-repo / 空 plugins 占位与索引等随包资源
+    /// 压缩后内嵌到主程序；插件本体不预装，由插件市场按设备识别或手动点击从 plugins-repo / 在线索引按需安装。
+    /// 用户只下载一个 掌外.exe 时，首次运行自动解压到 exe 所在目录（不可写时退回
     /// %LOCALAPPDATA%\ZhangwaiHub\runtime），之后所有现有代码仍从 AppPaths.AssetDir 读取随包资源。
     /// 完整压缩包安装目录没有 .runtime-bundle 标记，不会被这里覆盖，保持原有行为。
     /// </summary>
@@ -151,6 +152,7 @@ namespace PeripheralBattery
                             try { File.SetLastWriteTimeUtc(target, entry.LastWriteTime.UtcDateTime); } catch { }
                         }
                     }
+                    Directory.CreateDirectory(Path.Combine(dir, "plugins"));
                     File.WriteAllText(marker, stamp, new UTF8Encoding(false));
                     try { File.SetAttributes(marker, FileAttributes.Hidden); } catch { }
                     return true;

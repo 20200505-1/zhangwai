@@ -1,5 +1,49 @@
 # 更新日志
 
+## v1.0.11 · 2027-01-01
+
+### 网络测速升级：IPv4 / IPv6 双栈检测
+
+- 新增 `NetworkDiagnostics.cs`：参考便民查询网 IPv6 双栈测试页与华为花瓣测速的检测维度，网络测速窗口扩展为「测速 / 双栈检测 / 低时延」三个标签页；保留原有 `SwitchPage(bool)` 接口并转调 `SwitchPageTo(int page)`，兼容旧调用。
+- 双栈检测并行探测本机 IPv4 / IPv6 公网地址、运营商与归属地，分别统计最快 / 平均延迟、抖动与成功次数，并给出连接质量评分（满分 100）；展示 IPv4 与 IPv6 延迟对比（同目标 `game.qq.com` 1 次预热 + 4 次复用连接采样）、连接类型与当前网络名称。
+- 新增常用服务时延：腾讯视频、百度、抖音、淘宝等 HTTPS HEAD 3 次取最快，按 <50ms 极速、<100ms 流畅、<200ms 一般、≥200ms 偏高评级；4 路并发探测，不阻塞整体检测，不上传检测结果或真实设备信息。
+
+### 新增「低时延」页：游戏与场景首包时延
+
+- 热门游戏线路时延：覆盖王者荣耀（pvp.qq.com）、和平精英（gp.qq.com）、英雄联盟（lol.qq.com）、原神（ys.mihoyo.com）、永劫无间（www.yjwujian.cn）、梦幻西游（xyq.163.com）6 款游戏；对官方服务边缘 TCP 443 做多 IP 并行初选最快地址 + 5 次握手采样，统计最快 / 平均 / 抖动 / 失败比例与成功率，评级 电竞级 <30ms、流畅 <60ms、一般 <100ms、偏高 ≥100ms（游戏单线程顺序采样，减少线程调度导致的毫秒误差）。
+- 视频 / 直播 / 网页场景时延：覆盖腾讯视频、哔哩哔哩、斗鱼、虎牙、百度、淘宝 6 个场景，HTTPS HEAD 3 次取最快，评级 极速 <50ms、流畅 <100ms、一般 <200ms、偏高 ≥200ms。
+- 页面与测速指南均明确标注：游戏项测的是官方服务边缘 TCP 443 握手，并非游戏内 UDP 实测；总耗时约 6 秒，可随时取消；「复制报告」同步附带双栈与低时延两段完整结果与口径说明。
+
+### 界面与测速指南整理
+
+- 测速窗口头部新增三个标签「测速 / 双栈检测 / 低时延」，新增双栈与低时延横幅、2×3 游戏卡片和 3 列场景卡片；低时延页直接展示最快游戏线路摘要与全部场景结果。
+- 修复测速指南第三张卡片底部文字溢出：指南面板调整为 600×640，卡片高度 166、间距 176，三张指南卡片完整显示。
+- 测速主页底部安全说明更新为「游戏 TCP 443 握手」，与新增检测口径一致。
+
+### 文字清晰度与滚动体验优化
+
+- 修复设置页滚动时文字变模糊：`SettingsForm` 移除旧版把全部卡片预渲染到透明位图的灰度抗锯齿（`AntiAliasGridFit`）快路径，滚动期间每帧改用与静止帧相同的实时 ClearType 绘制；按内容区视口裁剪，只绘制进入视口的卡片，把帧耗时控制在 60fps 预算内。
+- 设置页与主界面滚动偏移统一按整像素取整（物理弹簧仍按真实时间推进），避免半像素位移拖虚 ClearType 文字；主界面滚动动画由 30fps 提升到 60fps，并在滚动期间冻结极光背景缓存，避免在滚动帧里重建底图造成卡顿。
+- 主界面、设置页、网络测速页字体统一改为 `GraphicsUnit.Pixel` 整像素字号，避免 Point 换算产生小数 em 字高；设置页底部提示字提升到 12px，主界面与测速页小字同步微调并逐页检查无溢出；实拍验证设置页滚动中间帧与停稳帧同样清晰。
+
+### GitHub 国内加速下载
+
+- 新增 `GitHubDownloadMirror.cs`：参考 `D:\Software\LxMine` 更新器的 GitHub 镜像回退策略，内置 `gh-proxy.org`、`ghfast.top` 两条国内加速线路（并保留原有 `gh-proxy.com`），最后回退 GitHub 官方直连；仅改写 GitHub 域名（`github.com` / `raw.githubusercontent.com`）且无查询参数的 HTTPS 资源地址，非 GitHub 地址原样直连，已带镜像前缀的地址不会重复套娃。
+- 内置更新 `AppUpdater`：保留 Gitee 更新源优先，Gitee 不可用或校验失败时依次尝试 GitHub 国内加速镜像与直连；尝试日志与状态记录当前线路，镜像失败 / 校验失败自动切换下一条线路；更新接口解析 GitHub Release 安装包的 `digest`（SHA-256）与 `size`，下载后按大小和 SHA-256 校验（Gitee 同版本同文件同样校验），再校验 zip 与暂存目录。
+- 复用同一加速模块：AirPods 首次启用所需 `usbip-win2` 官方安装包改为 `gh-proxy.org → ghfast.top → gh-proxy.com → GitHub 直连`，继续强制固定 SHA-256 校验；`PluginManager` 下载 GitHub 插件包时按同一线路回退，并在同一线路内校验错误页面与索引 SHA-256，失败自动换线路。
+- 镜像仅作为传输通道，不内置其代码或客户端；下载结果仍由 SHA-256、大小与 zip / 插件包格式校验决定是否可信。
+
+### 插件全部改为按设备按需安装
+
+- 修复插件市场默认 7 个插件显示「已安装」的问题：`build.ps1` 不再把开发机 `掌外\plugins` 下已安装的插件目录打进单文件运行时资源包 `PeripheralBattery.runtime.zip`，只打包 `engine`、`CompatEngine`、`plugins-repo`（8 个插件包 + `plugins-index.json`）和空的 `plugins\.bundled-empty` 占位；绿色包同样不再包含任何 `plugins\<id>` 预装目录，运行时释放后由 `RuntimeBundle` 确保 `plugins` 目录存在。
+- 新装 / 绿色包首次打开插件市场时 8 个插件全部显示「未安装」；仅在识别到对应设备（Apple AirPods、JBL 音响、小度音箱、OPPO / vivo 耳机、HECATE、小米 / REDMI、西伯利亚、游戏手柄等）时由 `PluginManager.EnsureForDevices` 后台自动匹配、下载、校验 SHA-256、解压并启动对应插件，也可在插件市场手动点击「安装」。
+- 新增旧版升级一次性迁移：`PluginManager.CleanupLegacyPreinstalledPlugins` 在首次设备刷新时清理旧版随包预装、当前设备未匹配的 7 个旧插件目录（写入 `data\plugins-on-demand-v1.migrated` 标记只执行一次）；原本被用户手动删除过的插件（`data\plugins-removed.txt`）保持删除抑制，其余插件不写入抑制，之后连接对应设备仍会自动按需装回。
+- 单文件 `掌外.exe` 体积由约 5.1 MB 降至约 4.6 MB（运行时资源包约 1.8 MB）；自检确认单文件首次释放后 `plugins` 仅含占位文件，仓库 8 个插件包与索引完整，`EnsureEnginePlugin` 仍可从随包仓库按需安装 `apple-airpods`。
+
+### 版本与文档同步
+
+- 软件内版本 `v1.0.11`、User-Agent、官网、README、CHANGELOG、随包《使用说明.txt》《第三方开源声明.txt》统一更新至 v1.0.11；公开源码快照同步新增 `NetworkDiagnostics.cs`、`GitHubDownloadMirror.cs` 及本轮修改的全部文件。
+
 ## v1.0.10 · 2027-01-01
 
 ### 网络测速历史与当时结果分析

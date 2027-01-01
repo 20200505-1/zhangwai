@@ -114,23 +114,25 @@ if (Test-Path -LiteralPath $taskbarDllAsset) {
     throw '找不到任务栏引擎 ZweiTaskbarTap.dll（源码\engine\ZweiTaskbarTap.dll 或 掌外\engine\taskbar\ZweiTaskbarTap.dll）'
 }
 
-# 单文件版运行时资源包：把随包引擎、兼容驱动程序、插件仓库、已装插件与索引压缩为一个 zip 内嵌到主程序；
-# 用户只下载 掌外.exe 时，首次运行由 RuntimeBundle 自动释放，无需再下载整包或额外文件夹。
+# 单文件版运行时资源包：把随包引擎、兼容驱动程序、插件仓库（全部插件 zip + 索引）与索引压缩为一个 zip 内嵌到主程序；
+# 插件本体不预装：用户只下载 掌外.exe 时，首次运行由 RuntimeBundle 自动释放所需运行时，插件市场默认全部未安装，
+# 仅在识别到对应设备或用户手动点击「安装」时从 plugins-repo / 在线索引按需安装（避免把开发机已装插件打进发布包）。
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $bundleStage = Join-Path $src 'obj\runtime_bundle'
 if (Test-Path -LiteralPath $bundleStage) { Remove-Item -LiteralPath $bundleStage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $bundleStage | Out-Null
-foreach ($relDir in @('engine', 'CompatEngine', 'plugins-repo', 'plugins')) {
+foreach ($relDir in @('engine', 'CompatEngine', 'plugins-repo')) {
     $fromDir = Join-Path $out $relDir
     if (-not (Test-Path -LiteralPath $fromDir)) { throw ('单文件资源包缺少目录：' + $fromDir) }
     Copy-Item -LiteralPath $fromDir -Destination (Join-Path $bundleStage $relDir) -Recurse -Force
 }
+$bundlePluginsDir = Join-Path $bundleStage 'plugins'
+New-Item -ItemType Directory -Force -Path $bundlePluginsDir | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $bundlePluginsDir '.bundled-empty'), 'Plugins are installed on demand from plugins-repo.', [System.Text.UTF8Encoding]::new($false))
 foreach ($relFile in @('letmedrive-index.txt', 'compat-index-seed.txt', '使用说明.txt', '第三方开源声明.txt')) {
     $fromFile = Join-Path $out $relFile
     if (Test-Path -LiteralPath $fromFile) { Copy-Item -LiteralPath $fromFile -Destination (Join-Path $bundleStage $relFile) -Force }
 }
-$pluginCacheStage = Join-Path $bundleStage 'plugins\.cache'
-if (Test-Path -LiteralPath $pluginCacheStage) { Remove-Item -LiteralPath $pluginCacheStage -Recurse -Force }
 $runtimeZip = Join-Path $src 'obj\runtime.zip'
 if (Test-Path -LiteralPath $runtimeZip) { Remove-Item -LiteralPath $runtimeZip -Force }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($bundleStage, $runtimeZip, [System.IO.Compression.CompressionLevel]::Optimal, $false, [System.Text.Encoding]::UTF8)
