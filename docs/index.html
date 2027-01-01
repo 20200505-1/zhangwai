@@ -163,9 +163,15 @@ section{padding:60px 0}
 .dl-box{border-radius:20px; padding:20px; background:rgba(255,255,255,.62); border:1px solid var(--line)}
 .dl-row{display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px dashed rgba(110,140,190,.25); font-size:13.5px}
 .dl-row:last-child{border-bottom:0}
-.dl-row span{color:var(--muted)}
+.dl-row span{color:var(--muted); white-space:nowrap}
 .dl-row b{font-weight:700; text-align:right; word-break:break-all}
 .hash{font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px!important; color:var(--ink-2)!important; line-height:1.5}
+.dl-row-stats{align-items:flex-start}
+.dl-stats{flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; align-items:flex-end; text-align:right; font-size:13px; line-height:1.55; color:var(--ink-2)}
+.dl-stats b{font-weight:800; color:#1f5fd0}
+.dl-stats .sub{color:var(--muted); font-weight:600; font-size:12.5px}
+.dl-stats .warn{color:#b45309}
+.dl-note{margin:12px 0 0!important; padding-top:10px; border-top:1px dashed rgba(110,140,190,.25); font-size:12px!important; line-height:1.6; color:var(--soft)!important}
 /* changelog */
 .log{display:grid; grid-template-columns:1fr 1fr; gap:18px}
 .log-card{border-radius:24px; padding:24px}
@@ -247,8 +253,8 @@ footer{padding:26px 0 44px}
       <h1><span class="line">把外设电量、设备控制</span><span class="line">与桌面体验，</span><span class="grad line">收进一个轻量托盘工具</span></h1>
       <p class="lead">掌外 ZhangwaiHub 把多品牌外设电量与控制、在线插件市场、自研网络测速、任务栏透明引擎、任务栏歌词与灵动岛面板集中在一个界面里。免安装、无广告、配置留在本机。</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener">⬇ 下载单文件版 v1.0.10</a>
-        <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener">Gitee 下载</a>
+        <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener" data-dl="exe" data-ch="gh">⬇ 下载单文件版 v1.0.10</a>
+        <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener" data-dl="exe" data-ch="gitee">Gitee 下载</a>
         <a class="btn btn-ghost" href="https://github.com/20200505-1/zhangwai" target="_blank" rel="noopener">查看源码</a>
       </div>
       <div class="meta-row">
@@ -410,11 +416,11 @@ footer{padding:26px 0 44px}
         <h2>掌外 ZhangwaiHub v1.0.10</h2>
         <p><b>只需下载一个单文件 exe（ZhangwaiHub-v1.0.10.exe，运行即掌外，约 5.1 MB）</b>，无需解压或其他文件；首次运行自动把内嵌的任务栏引擎、兼容驱动、插件仓库与索引释放到程序目录（不可写时回退 <b>%LOCALAPPDATA%\ZhangwaiHub\runtime</b>）。不写注册表式安装，配置和数据默认保存在程序目录的 <b>data</b> 文件夹。v1.0.10 新增「测速历史与分析」：每次测速自动保存当时结果、节点信息与速度曲线到本地 AES-256 加密文件，可回看当时指标、曲线并获得排名、涨跌、稳定性与当时结论分析；同时修复「华为 CD26 SE 鼠标」在主界面和任务栏电量条重复显示的问题；保留在线插件市场（8 个品牌插件）、原生任务栏适配、在线自动更新与全部历史功能，更新时保留原有配置、插件与设备资料。</p>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener">GitHub 下载单文件 exe</a>
-          <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener">Gitee 下载单文件 exe</a>
+          <a class="btn btn-primary" href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener" data-dl="exe" data-ch="gh">GitHub 下载单文件 exe</a>
+          <a class="btn btn-ghost" href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.exe" target="_blank" rel="noopener" data-dl="exe" data-ch="gitee">Gitee 下载单文件 exe</a>
           <a class="btn btn-ghost" href="https://github.com/20200505-1/zhangwai/releases/tag/v1.0.10" target="_blank" rel="noopener">更新日志</a>
         </div>
-        <p style="margin:14px 0 0;font-size:13px;color:#5d6b82">需要整包备份？<a href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip" target="_blank" rel="noopener" style="color:#256fe8">GitHub 完整绿色包</a> · <a href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip" target="_blank" rel="noopener" style="color:#256fe8">Gitee 完整绿色包</a>（ZhangwaiHub-v1.0.10.zip · 约 6.2 MB）</p>
+        <p style="margin:14px 0 0;font-size:13px;color:#5d6b82">需要整包备份？<a href="https://github.com/20200505-1/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip" target="_blank" rel="noopener" style="color:#256fe8" data-dl="zip" data-ch="gh">GitHub 完整绿色包</a> · <a href="https://gitee.com/MrZhaoik/zhangwai/releases/download/v1.0.10/ZhangwaiHub-v1.0.10.zip" target="_blank" rel="noopener" style="color:#256fe8" data-dl="zip" data-ch="gitee">Gitee 完整绿色包</a>（ZhangwaiHub-v1.0.10.zip · 约 6.2 MB）</p>
       </div>
       <div class="dl-box">
         <div class="dl-row"><span>版本</span><b>v1.0.10</b></div>
@@ -422,8 +428,10 @@ footer{padding:26px 0 44px}
         <div class="dl-row"><span>单文件</span><b>ZhangwaiHub-v1.0.10.exe · 约 5.1 MB（运行后即掌外，首次启动自动解压内嵌运行时）</b></div>
         <div class="dl-row"><span>SHA-256</span><b class="hash">fee1ef9d7bd3bd955c29a9d0c4036ac621c69e2a883ebe1272103f1108e11b0c</b></div>
         <div class="dl-row"><span>自动更新</span><b>默认开启 · 可在「设置 → 关于掌外」关闭</b></div>
-        <div class="dl-row"><span>下载统计</span><b id="dlStats">GitHub 下载统计加载中…（Gitee 不公开计数）</b></div>
+        <div class="dl-row dl-row-stats"><span>GitHub 下载</span><div class="dl-stats" id="dlStatsGh"><div class="sub">统计加载中…</div></div></div>
+        <div class="dl-row dl-row-stats"><span>本站点击</span><div class="dl-stats" id="dlStatsSite"><div class="sub">统计加载中…</div></div></div>
         <div class="dl-row"><span>反馈</span><b><a href="https://github.com/20200505-1/zhangwai/issues" target="_blank" rel="noopener" style="color:#256fe8">GitHub Issues</a> · <a href="https://gitee.com/MrZhaoik/zhangwai/issues" target="_blank" rel="noopener" style="color:#256fe8">Gitee Issues</a></b></div>
+        <p class="dl-note">GitHub 为 Release 附件公开下载次数；Gitee 不公开下载次数，本站仅统计官网下载按钮点击。两者都是次数而非独立人数，含重复下载与自动更新；约每 5 分钟刷新。</p>
       </div>
     </div>
   </div>
@@ -481,7 +489,7 @@ footer{padding:26px 0 44px}
       <h3 style="margin-top:18px">免责声明</h3>
       <p>掌外为个人开发者作品，仅用于外设电量查看、设备辅助管理与桌面美化，不代表任何厂商官方立场。掌外与华为、Apple、JBL、哈曼卡顿、小度、百度、索尼、前行者、西伯利亚、CROCIRIS、罗技、雷蛇等品牌无隶属、合作、代理或背书关系；相关品牌名称、图标与商标归各自权利人所有。</p>
       <p>设备识别与控制能力取决于具体设备型号、固件版本、连接方式与系统环境；未真机验证的专属控制不开放，部分型号仅显示电量或设备资料。任务栏透明与歌词功能受 Windows 系统版本及播放器媒体会话实现影响；Apple 控制插件依赖 usbip-win2 系统组件（约 25 MB），首次启用且系统未安装时按需下载，是否启用由用户自行确认。</p>
-      <p>页面中的界面截图仅用于功能展示，部分为离线演示数据，不代表真实设备读数；软件不收集、不上传你的个人账号信息与本地数据。自动更新仅访问 GitHub / Gitee 公开 Release 元数据、公开下载计数与安装包下载地址，可在「设置 → 关于掌外」关闭；在线插件市场仅访问公开插件索引与插件包，网络测速仅连接中国信通院「全球网测」官方节点（控制接口识别出口并匹配附近节点，测速数据直连官方节点，控制接口强制 HTTPS + TLS 1.2+ 并附带 HMAC-SHA256 请求签名，本机会话标识使用 AES-256-CBC + HMAC 加密存储并由 Windows DPAPI 保护）且不上传测速结果或真实设备信息。仅当你主动使用「问题反馈」时，软件才会生成自动脱敏的运行日志摘要，并由你确认后随 Issue 提交；完整日志包只保存在本机。第三方开源组件及其许可证详见随包《第三方开源声明.txt》与仓库 THIRD_PARTY_NOTICES。</p>
+      <p>页面中的界面截图仅用于功能展示，部分为离线演示数据，不代表真实设备读数；软件不收集、不上传你的个人账号信息与本地数据。官网下载统计由 GitHub 公开 Release 下载计数与公共匿名计数服务提供，仅累加下载按钮点击次数，不设置跟踪 Cookie，也不关联个人身份。自动更新仅访问 GitHub / Gitee 公开 Release 元数据、公开下载计数与安装包下载地址，可在「设置 → 关于掌外」关闭；在线插件市场仅访问公开插件索引与插件包，网络测速仅连接中国信通院「全球网测」官方节点（控制接口识别出口并匹配附近节点，测速数据直连官方节点，控制接口强制 HTTPS + TLS 1.2+ 并附带 HMAC-SHA256 请求签名，本机会话标识使用 AES-256-CBC + HMAC 加密存储并由 Windows DPAPI 保护）且不上传测速结果或真实设备信息。仅当你主动使用「问题反馈」时，软件才会生成自动脱敏的运行日志摘要，并由你确认后随 Issue 提交；完整日志包只保存在本机。第三方开源组件及其许可证详见随包《第三方开源声明.txt》与仓库 THIRD_PARTY_NOTICES。</p>
     </div>
   </div>
 </section>
@@ -512,36 +520,129 @@ footer{padding:26px 0 44px}
   items.forEach(function(el){ io.observe(el); });
 })();
 (function(){
-  var el=document.getElementById('dlStats');
-  if(!el) return;
-  var key='zw_dl_stats_v1';
-  var now=Date.now();
-  function show(d){
-    el.textContent='GitHub 累计下载 '+d.total+' 次（'+(d.latestTag||'最新版')+'：'+d.latest+' 次；Gitee 不公开计数）';
+  var ghEl=document.getElementById('dlStatsGh');
+  var siteEl=document.getElementById('dlStatsSite');
+  if(!ghEl && !siteEl) return;
+  var GH_KEY='zw_dl_gh_v1';
+  var SITE_KEY='zw_dl_site_v1';
+  var TTL=300000;
+  var CNT_BASE='https://abacus.jasoncameron.dev';
+  var CNT_NS='zhangwaihub-20200505';
+  var CNT_KEYS={
+    exe:{gh:'site-exe-gh',gitee:'site-exe-gitee'},
+    zip:{gh:'site-zip-gh',gitee:'site-zip-gitee'}
+  };
+  function esc(s){
+    return String(s).replace(/[&<>"']/g,function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
   }
-  try{
-    var c=JSON.parse(localStorage.getItem(key)||'null');
-    if(c && c.d && (now-c.t)<600000){ show(c.d); return; }
-  }catch(e){}
-  fetch('https://api.github.com/repos/20200505-1/zhangwai/releases?per_page=100',{headers:{'Accept':'application/vnd.github+json'}})
-    .then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.json(); })
-    .then(function(list){
-      if(!Array.isArray(list) || !list.length) throw new Error('empty');
-      var total=0, latest=0, latestTag='';
-      list.forEach(function(rel){
-        var first=!latestTag;
-        if(first) latestTag=rel.tag_name||'';
-        (rel.assets||[]).forEach(function(a){
-          var n=Number(a.download_count)||0;
-          total+=n;
-          if(first) latest+=n;
+  function timeText(t){
+    var d=new Date(t);
+    function p(n){ return n<10?'0'+n:''+n; }
+    return p(d.getHours())+':'+p(d.getMinutes());
+  }
+  /* GitHub Release 公开下载次数 */
+  function renderGh(d){
+    if(!ghEl) return;
+    ghEl.innerHTML='<div>累计 <b>'+d.total+'</b> 次 · '+esc(d.latestTag||'最新版')+' 共 <b>'+d.latest+'</b> 次</div>'
+      +'<div class="sub">单文件 exe '+d.latestExe+' 次 · 完整包 '+d.latestZip+' 次 · 更新于 '+timeText(d.t)+'</div>';
+  }
+  function loadGh(){
+    if(!ghEl) return;
+    try{
+      var c=JSON.parse(localStorage.getItem(GH_KEY)||'null');
+      if(c && c.d && (Date.now()-c.t)<TTL){ renderGh(c.d); return; }
+    }catch(e){}
+    fetch('https://api.github.com/repos/20200505-1/zhangwai/releases?per_page=100',{headers:{'Accept':'application/vnd.github+json'}})
+      .then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.json(); })
+      .then(function(list){
+        if(!Array.isArray(list) || !list.length) throw new Error('empty');
+        var total=0, latest=0, latestExe=0, latestZip=0, latestTag='';
+        list.forEach(function(rel){
+          var first=!latestTag;
+          if(first) latestTag=rel.tag_name||'';
+          (rel.assets||[]).forEach(function(a){
+            var n=Number(a.download_count)||0;
+            total+=n;
+            if(first){
+              latest+=n;
+              if(/\.exe($|\?)/i.test(a.name||'')) latestExe+=n;
+              else if(/\.zip($|\?)/i.test(a.name||'')) latestZip+=n;
+            }
+          });
         });
-      });
-      var d={total:total, latest:latest, latestTag:latestTag};
-      try{ localStorage.setItem(key, JSON.stringify({t:now,d:d})); }catch(e){}
-      show(d);
-    })
-    .catch(function(){ el.textContent='GitHub 下载统计暂不可用（Gitee 不公开计数）'; });
+        var d={total:total,latest:latest,latestExe:latestExe,latestZip:latestZip,latestTag:latestTag,t:Date.now()};
+        try{ localStorage.setItem(GH_KEY,JSON.stringify({t:d.t,d:d})); }catch(e){}
+        renderGh(d);
+      })
+      .catch(function(){ ghEl.innerHTML='<div class="sub warn">GitHub 下载统计暂不可用</div>'; });
+  }
+  /* 官网下载按钮点击次数：公共匿名计数服务，失败不影响下载 */
+  var siteState={exe:{gh:null,gitee:null},zip:{gh:null,gitee:null},t:0};
+  function fmt(v){ return v===null||v===undefined?'—':String(v); }
+  function add2(a,b){ return (a===null||b===null||a===undefined||b===undefined)?null:a+b; }
+  function renderSite(){
+    if(!siteEl) return;
+    var e=siteState.exe, z=siteState.zip;
+    if(e.gh===null&&e.gitee===null&&z.gh===null&&z.gitee===null){
+      siteEl.innerHTML='<div class="sub warn">本站点击统计暂不可用</div>'; return;
+    }
+    var exeTotal=add2(e.gh,e.gitee), zipTotal=add2(z.gh,z.gitee);
+    var total=add2(exeTotal,zipTotal);
+    siteEl.innerHTML='<div>累计 <b>'+fmt(total)+'</b> 次'+(siteState.t?' <span class="sub">· 更新于 '+timeText(siteState.t)+'</span>':'')+'</div>'
+      +'<div class="sub">单文件 exe '+fmt(exeTotal)+' 次（GitHub '+fmt(e.gh)+' · Gitee '+fmt(e.gitee)+'）</div>'
+      +'<div class="sub">完整包 '+fmt(zipTotal)+' 次（GitHub '+fmt(z.gh)+' · Gitee '+fmt(z.gitee)+'）</div>';
+  }
+  function readCounter(key){
+    return fetch(CNT_BASE+'/get/'+CNT_NS+'/'+key,{cache:'no-store'})
+      .then(function(r){
+        if(r.status===404) return 0;
+        if(!r.ok) throw new Error('http '+r.status);
+        return r.json().then(function(j){
+          var v=Number(j && j.value);
+          return isFinite(v)?v:0;
+        });
+      })
+      .catch(function(){ return null; });
+  }
+  function loadSite(){
+    if(!siteEl) return;
+    var cached=null;
+    try{
+      cached=JSON.parse(localStorage.getItem(SITE_KEY)||'null');
+      if(cached && cached.d && (Date.now()-cached.t)<TTL){
+        siteState={exe:cached.d.exe,zip:cached.d.zip,t:cached.t};
+        renderSite(); return;
+      }
+    }catch(e){}
+    Promise.all([
+      readCounter(CNT_KEYS.exe.gh), readCounter(CNT_KEYS.exe.gitee),
+      readCounter(CNT_KEYS.zip.gh), readCounter(CNT_KEYS.zip.gitee)
+    ]).then(function(v){
+      var next={exe:{gh:v[0],gitee:v[1]},zip:{gh:v[2],gitee:v[3]},t:Date.now()};
+      if(v[0]===null&&v[1]===null&&v[2]===null&&v[3]===null){
+        if(cached && cached.d){ siteState={exe:cached.d.exe,zip:cached.d.zip,t:cached.t}; renderSite(); }
+        else renderSite();
+        return;
+      }
+      siteState=next;
+      try{ localStorage.setItem(SITE_KEY,JSON.stringify({t:next.t,d:{exe:next.exe,zip:next.zip}})); }catch(e){}
+      renderSite();
+    });
+  }
+  document.querySelectorAll('a[data-dl][data-ch]').forEach(function(a){
+    a.addEventListener('click',function(){
+      var dl=a.getAttribute('data-dl'), ch=a.getAttribute('data-ch');
+      var key=CNT_KEYS[dl]&&CNT_KEYS[dl][ch];
+      if(!key) return;
+      try{
+        fetch(CNT_BASE+'/hit/'+CNT_NS+'/'+key,{mode:'no-cors',keepalive:true,cache:'no-store'}).catch(function(){});
+      }catch(e){}
+    });
+  });
+  loadGh();
+  loadSite();
 })();
 </script>
 </body>
