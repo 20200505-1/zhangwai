@@ -28,7 +28,7 @@
 
 ### GitHub 国内加速下载
 
-- 新增 `GitHubDownloadMirror.cs`：参考 `D:\Software\LxMine` 更新器的 GitHub 镜像回退策略，内置 `gh-proxy.org`、`ghfast.top` 两条国内加速线路（并保留原有 `gh-proxy.com`），最后回退 GitHub 官方直连；仅改写 GitHub 域名（`github.com` / `raw.githubusercontent.com`）且无查询参数的 HTTPS 资源地址，非 GitHub 地址原样直连，已带镜像前缀的地址不会重复套娃。
+- 新增 `GitHubDownloadMirror.cs`：参考 LxMine 更新器的 GitHub 镜像回退策略，内置 `gh-proxy.org`、`ghfast.top` 两条国内加速线路（并保留原有 `gh-proxy.com`），最后回退 GitHub 官方直连；仅改写 GitHub 域名（`github.com` / `raw.githubusercontent.com`）且无查询参数的 HTTPS 资源地址，非 GitHub 地址原样直连，已带镜像前缀的地址不会重复套娃。
 - 内置更新 `AppUpdater`：保留 Gitee 更新源优先，Gitee 不可用或校验失败时依次尝试 GitHub 国内加速镜像与直连；尝试日志与状态记录当前线路，镜像失败 / 校验失败自动切换下一条线路；更新接口解析 GitHub Release 安装包的 `digest`（SHA-256）与 `size`，下载后按大小和 SHA-256 校验（Gitee 同版本同文件同样校验），再校验 zip 与暂存目录。
 - 复用同一加速模块：AirPods 首次启用所需 `usbip-win2` 官方安装包改为 `gh-proxy.org → ghfast.top → gh-proxy.com → GitHub 直连`，继续强制固定 SHA-256 校验；`PluginManager` 下载 GitHub 插件包时按同一线路回退，并在同一线路内校验错误页面与索引 SHA-256，失败自动换线路。
 - 镜像仅作为传输通道，不内置其代码或客户端；下载结果仍由 SHA-256、大小与 zip / 插件包格式校验决定是否可信。
